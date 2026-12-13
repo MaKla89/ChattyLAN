@@ -2,6 +2,7 @@
 FROM node:22-alpine
 WORKDIR /app
 COPY index.html server.js ./
+COPY vendor/ ./vendor/
 ENV NODE_ENV=production \
     PORT=8080 \
     DATA_DIR=/data

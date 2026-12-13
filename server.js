@@ -37,7 +37,7 @@ const DATA_DIR=process.env.DATA_DIR||path.join(__dirname,'data');
 const MAX_USERS=Math.max(1,+(process.env.MAX_USERS||10));
 const SESSION_MS=Math.max(1,+(process.env.SESSION_DAYS||7))*86400e3;
 const COOKIE='chatty_session';
-const MAX_BODY=10*1024*1024; // 10 MB (matches the ~5-10 MB localStorage quota)
+const MAX_BODY=24*1024*1024; // 24 MB: chat JSON incl. downscaled base64 image attachments (localStorage's ~5 MB is the practical client-side cap)
 
 /* optional at-rest encryption for per-user chat data (AES-256-GCM) */
 const DATA_KEY_BUF=process.env.DATA_KEY?crypto.scryptSync(process.env.DATA_KEY,'chattylan-data-key-v1',32):null;
@@ -236,6 +236,18 @@ function readIndexHtml(){
   return htmlCache;
 }
 
+/* vendored pdf.js (index.html lazy-loads vendor/pdf.min.js when a PDF is attached).
+   Only files inside VENDOR_DIR are served, and only these two names — no traversal. */
+const VENDOR_DIR=path.join(__dirname,'vendor');
+const VENDOR_FILES={'pdf.min.js':'text/javascript','pdf.worker.min.js':'text/javascript'};
+function serveVendor(res,req,name){
+  const mime=VENDOR_FILES[name];
+  if(!mime)return json(res,404,{error:'not found'});
+  let buf;try{buf=fs.readFileSync(path.join(VENDOR_DIR,name))}catch{return json(res,404,{error:'pdf support files are missing from the vendor/ folder'})}
+  res.writeHead(200,{'Content-Type':mime,'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff','Content-Length':buf.length});
+  res.end(buf);
+}
+
 /* ---------- server ---------- */
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -333,8 +345,23 @@ const server=http.createServer(async(req,res)=>{
             content:m&&typeof m.content==='string'?m.content:'',
             reasoning:m&&typeof m.reasoning==='string'?m.reasoning:'',
             // when the message was written — the notebook summary uses this for recency
-            ts:Number.isFinite(m&&m.ts)?m.ts:0
+            ts:Number.isFinite(m&&m.ts)?m.ts:0,
+            // per-message attachments (client downscales images to <1.5 MB base64; caps here are defense in depth)
+            atts:Array.isArray(m&&m.atts)?m.atts.slice(0,6).map(a=>({
+              kind:a&&a.kind==='image'?'image':'text',
+              name:String(a&&a.name||'').slice(0,200),
+              dataUrl:a&&typeof a.dataUrl==='string'?a.dataUrl.slice(0,1600000):'',
+              text:a&&typeof a.text==='string'?a.text.slice(0,160000):'',
+              note:String(a&&a.note||'').slice(0,200)
+            })).filter(a=>a.dataUrl||a.text):[]
           })):[],
+          // conversation-level documents, injected as context into every request of the chat
+          docs:Array.isArray(c&&c.docs)?c.docs.slice(0,10).map(d=>({
+            kind:'text',
+            name:String(d&&d.name||'').slice(0,200),
+            text:d&&typeof d.text==='string'?d.text.slice(0,160000):'',
+            note:String(d&&d.note||'').slice(0,200)
+          })).filter(d=>d.text):[],
         })):[],
         notebooks:Array.isArray(j.notebooks)?j.notebooks.slice(0,50).map(n=>({
           id:String(n&&n.id||'').slice(0,64),
@@ -357,6 +384,10 @@ const server=http.createServer(async(req,res)=>{
       return json(res,200,{ok:true,rev});
     }
 
+    if(url.pathname.startsWith('/vendor/')){
+      return serveVendor(res,req,url.pathname.slice('/vendor/'.length));
+    }
+
     if(url.pathname==='/'||url.pathname==='/index.html'){
       // served from memory: read once at startup (or if index.html is swapped, by mtime)
       const html=readIndexHtml();
@@ -364,7 +395,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache',
         'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer',
         // frame-ancestors is ignored in a <meta> CSP, so enforce framing via headers too
-        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' http: https:; img-src blob: data:; frame-ancestors 'none'; form-action 'self'"});
+        'Content-Security-Policy':"default-src 'none'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' http: https:; img-src blob: data:; frame-ancestors 'none'; form-action 'self'"});
       return res.end(html);
     }
 

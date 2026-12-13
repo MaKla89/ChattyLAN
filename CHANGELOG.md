@@ -3,6 +3,29 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## v1.6.0 — Documents as context
+
+- **Attachments**: a paperclip button (per message) and a book button (whole conversation)
+  put files in front of the model. Text files are injected as fenced reference material;
+  images are downscaled client-side and sent to vision models as OpenAI `image_url` parts;
+  PDFs are read with the bundled **pdf.js** (`vendor/`, lazy-loaded only when a PDF is
+  attached)
+- **PDF strategy**: a PDF with a real text layer uses that text (exact and ~4× cheaper in
+  tokens than images); a scanned / image-only PDF is rendered to page images instead, which
+  needs a vision model. A **pages…** picker trims long PDFs (default first 12, hard cap 50)
+- **Drag & drop and paste** (including screenshots) stage files for the next message; the
+  context bar counts attachments (images ≈ 1.1k tokens each) so the budget stays honest
+- **Conversation documents** ride along in every request of a chat as a system block — the
+  cheap "context for the whole conversation", alongside the notebook summary
+- **Single-file users**: everything works from a lone `index.html` except PDFs, which need
+  the `vendor/` folder next to it — a missing `vendor/` shows a clear warning with a
+  `pdftotext` workaround rather than a silent failure
+- Mode 2: `docs` and per-message `atts` are persisted by the server sanitizer; the request
+  body cap is raised to 24 MB to fit downscaled image payloads; `vendor/` is served with a
+  locked allow-list (no path traversal) and the CSP now permits `'self'` scripts + a blob worker
+- JSON export/import round-trips documents and attachments (format version 3); Markdown
+  export lists conversation documents and notes each attachment
+
 ## v1.5.3 — Timestamps and temporal context
 
 - Every new message now carries an absolute timestamp. The notebook summary can finally use

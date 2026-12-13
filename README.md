@@ -34,6 +34,7 @@ around it. The app detects automatically which mode it's in — no configuration
 - **Save / load to file**: select a chat in the sidebar — the download button saves it as JSON (incl. reasoning, re-importable via Import), `MD` exports it as Markdown (reasoning is omitted)
 - **Regenerate / branch**: on the last answer, regenerate (replaces it); on one of your messages, branch off into a new chat with the history up to that point (ending at the previous complete answer — your message is not carried over). On touch devices these actions are always visible
 - **Notebooks**: group related chats into a notebook. Click a notebook to open its overview, where you can **generate a summary**. Long chats are first condensed into a per-chat digest (cached and reused until the chat changes), then the notebook summary is composed from those digests — short chats stay verbatim, so a small or unchanged notebook still costs a single model call. The summary streams into the overview as it is written. That summary is automatically injected as shared context into **every chat inside the notebook**, so a question in one conversation can build on the others. A **Summary detail** selector (Brief / Standard / Detailed / Very detailed — 250 / 500 / 1000 / 2000 words) sets how long and how much source material each summary uses — pick it per notebook, then update. Chats can be moved between notebooks (or out of any notebook) with the folder icon. The summary is a manual snapshot — a badge shows when chats changed since it was last updated, and nothing refreshes on its own. Messages carry timestamps, so each chat in the summary is labelled with the dates it ran on and the model is told that the chat with the later dates wins when two disagree
+- **Documents as context**: attach files with the paperclip (per message) or the book icon (whole conversation). **Text files** are injected as reference material; **images** are downscaled and sent to vision models as `image_url` parts; **PDFs** are read with the bundled [pdf.js](https://mozilla.github.io/pdf.js/) — text-layer PDFs use the cheap exact text, scanned PDFs are rendered to page images (needs a vision model). A **pages…** picker trims long PDFs. Drag & drop and paste (screenshots) work too. Conversation documents ride along in every request and show in the context bar. *Single-file users: PDF support needs the `vendor/` folder next to `index.html` — a lone `index.html` still handles text and images, and tells you to `pdftotext` a PDF.*
 - **Inline error handling**: a failed request stays in the chat as a red error bubble with a **Retry** button; an interrupted stream keeps the partial answer and notes it was cut off
 - **Context usage bar**: shows estimated token usage of the current chat vs. the model's context length (read from `/v1/models`), turns yellow at 70% and red at 90%, with a warning near/over the limit; hidden while usage is low
 - Optional API key and system prompt, both persisted — edited in a settings dialog (⚙ / Esc closes)
@@ -57,6 +58,11 @@ python3 -m http.server 8000
 You can also just double-click `index.html` and open it directly — the servers allow
 cross-origin requests by default, so `file://` works too. History lives in your
 browser's `localStorage`.
+
+Everything works from the single file except **PDF attachments**, which lazy-load the
+`vendor/pdf.js` files that ship next to `index.html` — if you keep only the HTML file,
+text and image attachments still work and PDFs show a hint to convert them first
+(`pdftotext file.pdf`).
 
 ## Mode 2 — login & multi-user (Docker / NAS)
 
