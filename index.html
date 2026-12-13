@@ -97,8 +97,8 @@ header input{background:var(--panel2);border:1px solid var(--border);color:var(-
 @keyframes busyPulse{0%{box-shadow:0 0 0 0 rgba(76,141,255,.55)}70%{box-shadow:0 0 0 6px rgba(76,141,255,0)}100%{box-shadow:0 0 0 0 rgba(76,141,255,0)}}
 /* overflow:hidden: a child that is wider than the viewport would give the whole document a
    horizontal scroll range, which on phones turns a swipe into "panning the page" */
-#main{flex:1;display:flex;min-height:0;overflow:hidden}
-#sidebar{width:230px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;transition:width .18s ease}
+#main{flex:1;display:flex;min-height:0;overflow:hidden;position:relative}
+#sidebar{width:360px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;transition:width .18s ease}
 body.nav-closed #sidebar{width:0;border-right:none}
 #newChat,#newNotebook,#importBtn{margin:0 10px;padding:7px;border:1px solid var(--border);background:var(--panel2);color:var(--text);border-radius:6px;cursor:pointer;font-size:13px;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:7px;transition:border-color .15s ease,background .15s ease}
 #newChat{margin-top:10px}
@@ -268,7 +268,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
   .chatItem .icon{display:inline-flex}
 }
 @media(max-width:760px){
-  #sidebar{width:200px}
+  /* full-width overlay drawer: the sidebar floats above the conversation instead of
+     squeezing it; body.nav-closed #sidebar{width:0} (higher specificity) still closes it */
+  #sidebar{position:absolute;top:0;bottom:0;left:0;width:100%;z-index:15;border-right:none}
   header{padding:8px;gap:6px}
   header .logo{font-size:14px;margin-right:2px}
   /* two tidy rows instead of a cramped wrap: row 1 = toggle/logo/settings/account,
@@ -1237,7 +1239,7 @@ function chatItemEl(c,indent){
   mdi.onclick=e=>{e.stopPropagation();downloadChatMd(c)};
   const x=document.createElement('span');x.className='icon del';x.innerHTML=svg(ICONS.x);x.title='Delete chat';
   x.onclick=e=>{e.stopPropagation();deleteChat(c.id)};
-  d.onclick=()=>{activeId=c.id;view='chat';save();renderChatList();renderMessages()};
+  d.onclick=()=>{activeId=c.id;view='chat';save();renderChatList();renderMessages();closeNavOnMobile()};
   d.appendChild(t);d.appendChild(mv);d.appendChild(n);d.appendChild(s);d.appendChild(mdi);d.appendChild(x);
   return d;
 }
@@ -1257,7 +1259,7 @@ function notebookItemEl(nb){
   const ren=document.createElement('span');ren.className='icon renIco';ren.innerHTML=svg(ICONS.pen);ren.title='Rename notebook';
   ren.onclick=e=>{e.stopPropagation();startRename(nb,d,t)};
   const nb2=document.createElement('span');nb2.className='icon';nb2.innerHTML=svg(ICONS.plus);nb2.title='New chat in this notebook';
-  nb2.onclick=e=>{e.stopPropagation();nbOpenSet.add(nb.id);newChat(nb.id)};
+  nb2.onclick=e=>{e.stopPropagation();nbOpenSet.add(nb.id);newChat(nb.id);closeNavOnMobile()};
   const del=document.createElement('span');del.className='icon del';del.innerHTML=svg(ICONS.x);del.title='Delete notebook';
   del.onclick=e=>{e.stopPropagation();deleteNotebook(nb.id)};
   d.onclick=e=>{
@@ -1268,7 +1270,7 @@ function notebookItemEl(nb){
     }
     activeNotebookId=nb.id;view='notebook';activeId=null;
     nbOpenSet.add(nb.id);
-    save();renderChatList();renderMessages();
+    save();renderChatList();renderMessages();closeNavOnMobile();
   };
   d.appendChild(chev);d.appendChild(t);d.appendChild(cnt);d.appendChild(ren);d.appendChild(nb2);d.appendChild(del);
   return d;
@@ -2263,6 +2265,9 @@ $('#navToggle').onclick=()=>{
   applyNav(navOpen);
 };
 const navMq=window.matchMedia('(max-width:760px)');
+/* On phones the sidebar is a full-width overlay, so opening a chat must dismiss it —
+   there is no visible conversation left to tap. */
+function closeNavOnMobile(){if(navMq.matches&&navOpen){navOpen=false;applyNav(false)}}
 if(navMq.addEventListener)navMq.addEventListener('change',()=>{
   let stored=null;try{stored=localStorage.getItem(LS.nav)}catch{}
   if(stored===null){navOpen=navDefaultOpen();applyNav(navOpen)}
@@ -2305,7 +2310,7 @@ const toggleStatusText=()=>{const on=st.classList.toggle('showText');st.setAttri
 st.onclick=toggleStatusText;
 st.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleStatusText()}};}
 
-$('#newChat').onclick=()=>{if(!streaming)newChat()};
+$('#newChat').onclick=()=>{if(!streaming){newChat();closeNavOnMobile()}};
 $('#newNotebook').onclick=()=>{if(!streaming)newNotebook()};
 $('#importBtn').onclick=()=>$('#importFile').click();
 $('#importFile').addEventListener('change',e=>{
