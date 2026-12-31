@@ -3,10 +3,32 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
-## v1.8.0 — New look
+## v1.8.0 — New look and safe saving
 
-A visual update only. Accounts, sessions, chats and settings carry over, and nothing has to be
-changed when updating.
+Accounts, sessions, chats and settings carry over, and nothing has to be changed when updating.
+**Reload pages that are still open after the update**: an old page can no longer save, so that it
+can't overwrite newer chats.
+
+### Saving and syncing
+
+- **A failed load can no longer erase the history.** If the chats can't be loaded, the page says
+  so and offers to try again. Before, it could save an empty list over all chats
+- **Devices no longer overwrite each other.** The server refuses a save that isn't based on the
+  newest state, and the page merges both sides and tries again. The same goes for two tabs in
+  single-file mode
+- Failed saves are retried automatically. When the session has ended, the page asks for the
+  password and then saves what is still open
+- Logging out saves first, and removes the draft and attachments of the previous user
+- An answer is saved in full when you open another chat while it is written, and it keeps
+  streaming when you come back
+- Regenerate keeps the previous answer until the new one is complete
+- Sending waits for attachments that are still being read, and scanned PDFs say which pages fit
+- Opening a chat on one device no longer switches the other one to it
+- The limits per account are 5,000 chats, 500 notebooks and 20,000 messages per chat. Beyond them
+  saving is refused with a message instead of cutting data off
+- Errors that the model server reports within an answer are shown
+
+### New look
 
 - **New design** in the style of Blutbild-Buddy, in the dark and the light theme: flat surfaces,
   outlined fields and orange as the only accent colour, used for controls. Gradients, glows and

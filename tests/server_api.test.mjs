@@ -54,6 +54,7 @@ test('a session without a CSRF token gets one, and can save and log out', async 
   const h = { 'X-CSRF-Token': csrf };
   const summaryHistory = [{ summary: 'older version', summaryAt: 5, summaryDetail: 'Standard', covered: { c: 3 }, coveredPriority: ['c'] }];
   const saved = await call('/api/data', 'PUT', h, {
+    baseRev: 0,
     chats: [{ id: 'c', priority: true }],
     notebooks: [{ id: 'n', summary: 'now', summaryHistory, coveredPriority: ['c'] }],
   });
@@ -133,4 +134,30 @@ test('the CSP allows the inline script by hash only', async () => {
   const script = (await res.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
   const src = res.headers.get('content-security-policy').match(/script-src ([^;]*)/)[1];
   assert.equal(src, `'self' 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
+});
+
+test('a save must be based on the newest state, and every item says when it changed', async () => {
+  const res = await post('/api/register', '10.0.0.8', { username: 'frank', password: 'password1' });
+  const cookie = res.headers.get('set-cookie').split(';')[0];
+  const { csrf } = await (await call('/api/me', 'GET', { cookie })).json();
+  const h = { cookie, 'X-CSRF-Token': csrf };
+  const put = body => call('/api/data', 'PUT', h, { notebooks: [], ...body });
+  const chat = (id, n) => ({ id, title: id, messages: Array.from({ length: n }, (_, i) => ({ role: 'user', content: 'm' + i, ts: i + 1 })) });
+  const get = async () => (await call('/api/data', 'GET', h)).json();
+
+  assert.equal((await put({ baseRev: 0, chats: [chat('a', 1), chat('b', 1)] })).status, 200);
+  assert.equal((await put({ baseRev: 0, chats: [] })).status, 409); // another device was faster
+  assert.equal((await put({ chats: [] })).status, 409); // a page from before v1.8.0
+  assert.equal((await put({ baseRev: 1 })).status, 400);
+  assert.equal((await get()).chats.length, 2);
+
+  assert.equal((await put({ baseRev: 1, chats: [chat('a', 1), chat('b', 2500)] })).status, 200);
+  const data = await get();
+  assert.deepEqual(data.chats.map(c => [c.id, c.rev, c.messages.length]), [['a', 1, 1], ['b', 2, 2500]]);
+
+  // more than the limit is refused, not cut off
+  assert.equal((await put({ baseRev: 2, chats: Array.from({ length: 5001 }, (_, i) => chat('c' + i, 0)) })).status, 413);
+  assert.equal((await get()).chats.length, 2);
+  // a tab whose browser meanwhile signed in again (perhaps as someone else)
+  assert.equal((await call('/api/data', 'GET', { cookie, 'X-CSRF-Token': 'f'.repeat(64) })).status, 403);
 });
