@@ -29,6 +29,8 @@
  *                 first start (password must be >= 8 chars). This account is
  *                 the admin: it gets a "Users" button in the UI that lists all
  *                 registered users with their last login date/time.
+ *   RESET_PASSWORD  set to "1" for one start to give the existing INITIAL_USER
+ *                 the INITIAL_PASSWORD again (forgotten admin password)
  */
 const http=require('http');
 const fs=require('fs');
@@ -128,6 +130,15 @@ function verifyPassword(pw,rec){
   const stored=Buffer.from(rec.hash||'','hex');
   return stored.length===h.length&&crypto.timingSafeEqual(h,stored);
 }
+const validPassword=p=>typeof p==='string'&&p.length>=8&&p.length<=128;
+/* a new password ends the user's sessions, except the one that is given */
+function setPassword(key,pw,keep){
+  const salt=crypto.randomBytes(16).toString('hex');
+  Object.assign(users[key],{salt,hash:hashPassword(pw,salt)});
+  saveUsers();
+  for(const t of Object.keys(sessions))if(sessions[t].user===key&&t!==keep)delete sessions[t];
+  saveSessions();
+}
 /* checked when the account doesn't exist, so that the response time doesn't tell */
 const DUMMY_REC={salt:crypto.randomBytes(16).toString('hex'),hash:crypto.randomBytes(64).toString('hex')};
 
@@ -149,6 +160,12 @@ if(process.env.INITIAL_USER){
     saveUsers();
     console.log('Promoted existing user "'+u+'" to admin.');
   }
+  if(process.env.RESET_PASSWORD==='1'&&users[key]){
+    if(validPassword(p)){
+      setPassword(key,p);
+      console.warn('Reset the password of "'+u+'" to INITIAL_PASSWORD. Remove RESET_PASSWORD now, or every start does it again.');
+    }else console.warn('RESET_PASSWORD is set, but INITIAL_PASSWORD must have 8\u2013128 characters.');
+  }
 }
 
 /* ---------- audit logging ---------- */
@@ -166,12 +183,12 @@ function audit(event,details={}){
    then don't use up each other's limit */
 const rateLimits=new Map(); // client -> {class -> {count, resetAt}}
 const RATE_LIMITS={
-  auth:{window:60e3,max:10},   // login/register: 10 per minute, always per IP
+  auth:{window:60e3,max:10},   // login/register/password: 10 per minute, always per IP
   api:{window:60e3,max:120},   // general API: 120 per minute
   data:{window:60e3,max:300},  // data sync: every open tab polls 12 times a minute
 };
 function rateLimitKey(path){
-  if(path==='/api/login'||path==='/api/register')return'auth';
+  if(path==='/api/login'||path==='/api/register'||path==='/api/password')return'auth';
   if(path==='/api/data')return'data';
   return'api';
 }
@@ -300,6 +317,7 @@ function cleanChat(c){
       role:m&&m.role==='user'?'user':'assistant',
       content:m&&typeof m.content==='string'?m.content:'',
       reasoning:m&&typeof m.reasoning==='string'?m.reasoning:'',
+      error:m&&typeof m.error==='string'?m.error.slice(0,1000):'', // why the answer failed or was cut off
       // when the message was written — the notebook summary uses this for recency
       ts:Number.isFinite(m&&m.ts)?m.ts:0,
       // per-message attachments (client downscales images to <1.5 MB base64; caps here are defense in depth)
@@ -460,7 +478,7 @@ const server=http.createServer(async(req,res)=>{
       if(!regOpen())return json(res,403,{error:'Registration is closed (user limit reached or disabled).'}); // others may have registered meanwhile
       const u=String(j.username||'').trim(),p=j.password;
       if(!validUsername(u))return json(res,400,{error:'Username must be 2\u201332 chars: letters, digits, _ . -'});
-      if(typeof p!=='string'||p.length<8||p.length>128)return json(res,400,{error:'Password must be 8\u2013128 characters.'});
+      if(!validPassword(p))return json(res,400,{error:'Password must be 8\u2013128 characters.'});
       const key=u.toLowerCase();
       if(users[key])return json(res,409,{error:'Username already taken.'});
       const salt=crypto.randomBytes(16).toString('hex');
@@ -509,6 +527,35 @@ const server=http.createServer(async(req,res)=>{
       // and the logout would be refused until the session expired
       if(!s.csrf){s.csrf=crypto.randomBytes(32).toString('hex');saveSessions()}
       return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s.csrf});
+    }
+
+    if((url.pathname==='/api/password'||url.pathname==='/api/users/reset')&&req.method==='POST'){
+      const u=currentUser(req,res);
+      if(!u)return json(res,401,{error:'not logged in'});
+      if(!verifyCsrf(req,getSession(req))){
+        audit('csrf_failed',{ip,user:u,path:url.pathname});
+        return json(res,403,{error:'Invalid or missing CSRF token.'});
+      }
+      const j=await readJSON(req,MAX_AUTH_BODY);
+      if(url.pathname==='/api/password'){
+        if(throttled(ip,u))return json(res,429,{error:'Too many failed attempts \u2014 try again in 15 minutes.'});
+        if(!verifyPassword(typeof j.current==='string'?j.current:'',users[u])){
+          noteFail(ip,u);
+          audit('password_change_failed',{ip,user:u});
+          return json(res,400,{error:'The current password is wrong.'});
+        }
+        if(!validPassword(j.password))return json(res,400,{error:'Password must be 8\u2013128 characters.'});
+        setPassword(u,j.password,parseCookies(req)[COOKIE]);
+        audit('password_changed',{ip,user:u});
+        return json(res,200,{ok:true});
+      }
+      if(!users[u].admin)return json(res,403,{error:'forbidden'});
+      const key=String(j.user||'').toLowerCase();
+      if(!users[key]||key===u)return json(res,400,{error:'Unknown user.'});
+      const password=crypto.randomBytes(9).toString('base64url');
+      setPassword(key,password);
+      audit('password_reset',{ip,user:key,by:u});
+      return json(res,200,{password});
     }
 
     if(url.pathname==='/api/users'){

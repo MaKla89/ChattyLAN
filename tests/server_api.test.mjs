@@ -136,6 +136,25 @@ test('the CSP allows the inline script by hash only', async () => {
   assert.equal(src, `'self' 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
 });
 
+test('changing a password needs the current one and ends the other sessions', async () => {
+  const signIn = async (path, ip, password) => {
+    const res = await post(path, ip, { username: 'grace', password });
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+    return { cookie, 'X-Forwarded-For': ip, 'X-CSRF-Token': (await (await call('/api/me', 'GET', { cookie })).json()).csrf };
+  };
+  const a = await signIn('/api/register', '10.0.0.9', 'password1'), b = await signIn('/api/login', '10.0.0.10', 'password1');
+  const change = (h, current, password) => call('/api/password', 'POST', h, { current, password }).then(r => r.status);
+  assert.equal(await change({ ...a, 'X-CSRF-Token': '' }, 'password1', 'password2'), 403);
+  assert.equal(await change(a, 'wrong', 'password2'), 400);
+  assert.equal(await change(a, 'password1', 'short'), 400);
+  assert.equal(await change(a, 'password1', 'password2'), 200);
+  assert.equal((await call('/api/me', 'GET', a)).status, 200);
+  assert.equal((await call('/api/me', 'GET', b)).status, 401);
+  assert.equal((await login('10.0.0.9', 'grace', 'password1')).status, 401);
+  assert.equal((await login('10.0.0.9', 'grace', 'password2')).status, 200);
+  assert.equal((await call('/api/users/reset', 'POST', a, { user: 'alice' })).status, 403); // admins only
+});
+
 test('a save must be based on the newest state, and every item says when it changed', async () => {
   const res = await post('/api/register', '10.0.0.8', { username: 'frank', password: 'password1' });
   const cookie = res.headers.get('set-cookie').split(';')[0];

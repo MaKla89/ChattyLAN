@@ -28,6 +28,21 @@ can't overwrite newer chats.
   saving is refused with a message instead of cutting data off
 - Errors that the model server reports within an answer are shown
 
+### Smaller fixes
+
+- **Passwords can be changed** under your name in the header, and the admin can reset forgotten
+  ones in *Users*. For a forgotten admin password there is `RESET_PASSWORD` (needs the new line in
+  `docker-compose.yml`)
+- Stop also works while the app waits to retry a busy model server, and notebook summaries have a
+  Stop button
+- A question without an answer has a *Get an answer* button, for example after an early Stop
+- *New notebook from this chat* now appears in the move menu
+- Cut-off answers say so, and failed answers keep their error message after a reload
+- A notebook is marked as outdated when an answer was regenerated or a chat was deleted or moved
+  away
+- New chats and notebooks can be created while an answer is written
+- Sending without a model picks the only one, or asks to pick one
+
 ### New look
 
 - **New design** in the style of Blutbild-Buddy, in the dark and the light theme: flat surfaces,

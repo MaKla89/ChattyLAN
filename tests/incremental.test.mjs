@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { extractFunction } from './helpers.mjs';
 
 const priorityChanged = extractFunction('priorityChanged');
-const incrementalChats = extractFunction('incrementalChats', { priorityChanged });
+const chatChanged = extractFunction('chatChanged');
+const incrementalChats = extractFunction('incrementalChats', { priorityChanged, chatChanged });
 
 const det = { label: 'Standard' };
 const chat = (id, n, priority) => ({ id, priority, messages: Array(n).fill({}) });
@@ -28,4 +29,12 @@ test('rebuilds from all chats when an update would be wrong', () => {
   assert.equal(ids(nb(), [chat('a', 2), chat('b', 2), chat('c', 2), chat('d', 1, true)]), null); // new priority chat
   assert.equal(ids(nb(), [chat('a', 2), chat('b', 2), chat('c', 2)]), null); // nothing changed: explicit rebuild
   assert.equal(ids(nb({ covered: {} }), changed), null); // restored version of unknown coverage
+});
+
+test('a regenerated answer counts as a change although the number of messages is the same', () => {
+  const c = { messages: [{ ts: 5 }, { ts: 20 }] };
+  assert.equal(chatChanged(c, 2, 30), false);
+  assert.equal(chatChanged(c, 2, 10), true);
+  assert.equal(chatChanged(c, 1, 30), true);
+  assert.equal(chatChanged({ messages: [{}, {}] }, 2, 10), false); // from before timestamps existed
 });
