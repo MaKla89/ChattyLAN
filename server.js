@@ -343,19 +343,19 @@ function readIndexHtml(){
 function buildCsp(html){
   const hashes=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .map(m=>"'sha256-"+crypto.createHash('sha256').update(m[1].replace(/\r\n?/g,'\n')).digest('base64')+"'");
-  return"default-src 'none'; script-src 'self' "+hashes.join(' ')+"; worker-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' http: https:; img-src blob: data:; "+
+  return"default-src 'none'; script-src 'self' "+hashes.join(' ')+"; worker-src 'self' blob:; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self' http: https:; img-src blob: data:; "+
     // these are not covered by default-src; frame-ancestors is also ignored in a <meta> CSP
     "base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 }
 
-/* vendored pdf.js (index.html lazy-loads vendor/pdf.min.js when a PDF is attached).
-   Only files inside VENDOR_DIR are served, and only these two names — no traversal. */
+/* vendored pdf.js (index.html lazy-loads vendor/pdf.min.js when a PDF is attached) and the Geist font.
+   Only files inside VENDOR_DIR are served, and only these names — no traversal. */
 const VENDOR_DIR=path.join(__dirname,'vendor');
-const VENDOR_FILES={'pdf.min.js':'text/javascript','pdf.worker.min.js':'text/javascript'};
+const VENDOR_FILES={'pdf.min.js':'text/javascript','pdf.worker.min.js':'text/javascript','geist-latin.woff2':'font/woff2'};
 function serveVendor(res,req,name){
   const mime=VENDOR_FILES[name];
   if(!mime)return json(res,404,{error:'not found'});
-  let buf;try{buf=fs.readFileSync(path.join(VENDOR_DIR,name))}catch{return json(res,404,{error:'pdf support files are missing from the vendor/ folder'})}
+  let buf;try{buf=fs.readFileSync(path.join(VENDOR_DIR,name))}catch{return json(res,404,{error:'file is missing from the vendor/ folder'})}
   res.writeHead(200,{'Content-Type':mime,'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff','Content-Length':buf.length});
   res.end(buf);
 }
