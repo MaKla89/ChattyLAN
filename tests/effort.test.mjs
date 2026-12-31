@@ -4,13 +4,15 @@ import { extractConst, extractFunction } from './helpers.mjs';
 
 const EFFORT_LABELS = extractConst('EFFORT_LABELS');
 const effortDocs = extractFunction('effortDocs', { EFFORT_DOCS: extractConst('EFFORT_DOCS') });
-const effortList = extractFunction('effortList', { EFFORT_LABELS });
-const llama = extractFunction('effortFromLlama', { effortList });
-const lmStudio = extractFunction('effortFromLmStudio', { effortList });
-const ollama = extractFunction('effortFromOllama', { effortList });
-const unsloth = extractFunction('effortFromUnsloth', { effortList });
+const effortName = extractConst('effortName');
+const effortList = extractFunction('effortList', { EFFORT_LABELS, effortName });
+const llama = extractFunction('effortFromLlama', { effortList, effortName });
+const lmStudio = extractFunction('effortFromLmStudio', { effortList, effortName });
+const ollama = extractFunction('effortFromOllama', { effortList, effortName });
+const fromList = extractFunction('effortFromList', { effortList, effortName });
+const serverFromList = extractFunction('serverFromList');
 const params = extractFunction('effortParams');
-const effortHint = extractFunction('effortHint', { EFFORT_LABELS });
+const effortHint = extractFunction('effortHint', { EFFORT_LABELS, aboutEffort: extractConst('aboutEffort') });
 
 test('documented levels are found by the names servers use', () => {
   const cases = {
@@ -36,22 +38,39 @@ test('llama.cpp: documented levels minus refused ones, else what the template te
   assert.equal(llama({ chat_template: 'reasoning_effort' }, null), null); // a version that doesn't list levels
 });
 
-test('LM Studio, Ollama and Unsloth report levels per model', () => {
-  const lm = { models: [{ key: 'a/b', loaded_instances: [{ id: 'mine' }], capabilities: { reasoning: { allowed_options: ['off', 'on'], default: 'on' } } }, { key: 'c', capabilities: {} }] };
+test('LM Studio and Ollama report levels per model', () => {
+  const lm = { models: [{ key: 'a/b', variants: ['a/b@q4'], loaded_instances: [{ id: 'mine' }], capabilities: { reasoning: { allowed_options: ['off', 'on'], default: 'on' } } }, { key: 'c', capabilities: {} }] };
   assert.deepEqual(lmStudio(lm, 'mine'), { levels: ['off', 'on'], def: 'on' });
+  assert.deepEqual(lmStudio(lm, 'a/b@q4').levels, ['off', 'on']);
   assert.equal(lmStudio(lm, 'c'), null);
   assert.deepEqual(ollama({ thinking: { values: [false, 'max', 'low', 'off', true] } }).levels, ['off', 'low', 'max']);
   assert.deepEqual(ollama({ thinking: { values: [true, false] } }).levels, ['off', 'on']);
   assert.deepEqual(ollama({ capabilities: ['completion'] }).levels, []);
   assert.equal(ollama({ capabilities: ['thinking'] }), null);
-  const un = { active_model: 'm', supports_reasoning: true, reasoning_style: 'enable_thinking_effort', reasoning_effort_levels: ['high', 'max'] };
-  assert.deepEqual(unsloth(un, 'm').levels, ['off', 'high', 'max']);
-  assert.equal(unsloth(un, 'other'), null);
-  assert.deepEqual(unsloth({ ...un, reasoning_always_on: true }, 'm').levels, []);
+});
+
+test('Basalt, Strata and Unsloth Studio say it in the list of models', () => {
+  const basalt = { reasoning: { supported_efforts: ['xhigh', 'medium', 'low', 'none'], default_effort: 'xhigh' } };
+  assert.deepEqual(fromList(basalt), { levels: ['off', 'low', 'medium', 'xhigh'], def: 'xhigh' });
+  assert.deepEqual(fromList({ reasoning_efforts: ['none', 'high'] }), { levels: ['off', 'high'] });
+  const un = more => fromList({ capabilities: { reasoning: true, ...more } }).levels;
+  assert.deepEqual(un({ reasoning_style: 'enable_thinking' }), ['off', 'on']);
+  assert.deepEqual(un({ reasoning_style: 'enable_thinking_effort', reasoning_effort_levels: ['high', 'max'] }), ['off', 'high', 'max']);
+  assert.deepEqual(un({ reasoning_style: 'reasoning_effort', reasoning_effort_levels: ['low', 'high'] }), ['low', 'high']);
+  assert.deepEqual(un({ reasoning_style: 'enable_thinking', reasoning_always_on: true }), ['on']); // no choice, so hidden
+  assert.deepEqual(fromList({ capabilities: { reasoning: false } }).levels, []);
+  for (const m of [{}, { reasoning: true }, { capabilities: ['completion'] }, { reasoning_efforts: null }]) assert.equal(fromList(m), null);
+
+  assert.equal(serverFromList([basalt]), 'basalt');
+  assert.equal(serverFromList([{ owned_by: 'strata' }]), 'strata');
+  assert.equal(serverFromList([{ owned_by: 'llamacpp' }]), 'llama');
+  assert.equal(serverFromList([{ owned_by: 'organization_owner' }]), 'lmstudio');
+  assert.equal(serverFromList([{ loaded: false }]), 'unsloth');
+  assert.equal(serverFromList([{ owned_by: 'vllm' }]), '');
 });
 
 test('request fields: Default adds nothing, on and off fit the server', () => {
-  for (const kind of ['llama', 'lmstudio', 'ollama', 'unsloth', null]) {
+  for (const kind of ['llama', 'lmstudio', 'ollama', 'unsloth', 'basalt', 'strata', null]) {
     assert.deepEqual(params('', kind), {});
     assert.deepEqual(params('low', kind), { reasoning_effort: 'low' });
     assert.equal(params('off', kind).reasoning_effort, 'none');

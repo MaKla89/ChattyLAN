@@ -10,10 +10,10 @@ that are still open.
 
 - **Choose how much the model thinks**, next to the model picker and saved for each chat.
   *Default* sends nothing extra, so everything works as before until you change it
-- The choices fit the model: the server is asked first, then the documented levels of Qwen3.8,
-  Qwen4, Gemma 4, Mistral 5 Nano, Muse Glimmer 1.5 and gpt-oss apply. Other models get
-  Off / Low / Medium / High
-- If the server refuses a level, the chat says so
+- The choices fit the model: the server is asked first (Basalt, Strata, Unsloth Studio, LM Studio,
+  llama.cpp, Ollama), then the documented levels of Qwen3.8, Qwen4, Gemma 4, Mistral 5 Nano,
+  Muse Glimmer 1.5 and gpt-oss apply. Other models get the usual levels
+- If the server refuses a level, ChattyLAN asks again without it and says so
 
 ## v1.8.1 — Long PDFs as context
 
