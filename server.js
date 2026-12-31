@@ -42,7 +42,8 @@ const MAX_USERS=Math.max(1,+(process.env.MAX_USERS||10));
 const SESSION_MS=Math.max(1,+(process.env.SESSION_DAYS||7))*86400e3;
 const TRUST_PROXY=process.env.TRUST_PROXY==='1';
 const COOKIE='chatty_session';
-const MAX_BODY=24*1024*1024; // 24 MB: chat JSON incl. downscaled base64 image attachments (localStorage's ~5 MB is the practical client-side cap)
+const MAX_BODY=24*1024*1024; // 24 MB: chat JSON incl. downscaled base64 image attachments (MAX_SAVE in index.html)
+const MAX_CHATS=5000,MAX_NOTEBOOKS=500,MAX_MESSAGES=20000; // per user / per chat; more is refused, never cut off
 const MAX_AUTH_BODY=16*1024; // login/register take a username and a password; anyone can call them
 
 /* optional at-rest encryption for per-user chat data (AES-256-GCM) */
@@ -266,10 +267,85 @@ function cleanCovered(o){
   const c=o&&o.covered,p=o&&o.coveredPriority;
   return{
     covered:c&&typeof c==='object'&&!Array.isArray(c)
-      ?Object.fromEntries(Object.entries(c).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,500))
+      ?Object.fromEntries(Object.entries(c).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,MAX_CHATS))
       :{},
-    coveredPriority:Array.isArray(p)?p.filter(k=>typeof k==='string'&&k.length<=64).slice(0,500):[]
+    coveredPriority:Array.isArray(p)?p.filter(k=>typeof k==='string'&&k.length<=64).slice(0,MAX_CHATS):[]
   };
+}
+/* Keep only the known shape of what a client sends (defense in depth). */
+const MAX_TEXT=2100000; // a document; index.html reads at most ATT.maxText characters per file
+function cleanSettings(s){
+  return{
+    baseUrl:typeof s?.baseUrl==='string'?s.baseUrl.slice(0,512):'',
+    apiKey:typeof s?.apiKey==='string'?s.apiKey.slice(0,512):'',
+    model:typeof s?.model==='string'?s.model.slice(0,256):'',
+    systemPrompt:typeof s?.systemPrompt==='string'?s.systemPrompt.slice(0,200000):''
+  };
+}
+function cleanChat(c){
+  return{
+    id:String(c&&c.id||'').slice(0,64),
+    title:String((c&&c.title)||'Chat').slice(0,200),
+    createdAt:Number.isFinite(c&&c.createdAt)?c.createdAt:0,
+    notebookId:typeof c?.notebookId==='string'?c.notebookId.slice(0,64):null,
+    priority:!!(c&&c.priority),
+    // pass-1 digest cache for notebook summaries (regenerated when the chat changes)
+    digest:typeof c?.digest==='string'?c.digest.slice(0,8000):'',
+    digestMsgCount:Number.isFinite(c?.digestMsgCount)?c.digestMsgCount:0,
+    digestTok:Number.isFinite(c?.digestTok)?c.digestTok:0,
+    digestSourceCap:Number.isFinite(c?.digestSourceCap)?c.digestSourceCap:0,
+    digestAt:Number.isFinite(c?.digestAt)?c.digestAt:0,
+    digestVer:Number.isFinite(c?.digestVer)?c.digestVer:0,
+    messages:Array.isArray(c&&c.messages)?c.messages.map(m=>({
+      role:m&&m.role==='user'?'user':'assistant',
+      content:m&&typeof m.content==='string'?m.content:'',
+      reasoning:m&&typeof m.reasoning==='string'?m.reasoning:'',
+      // when the message was written — the notebook summary uses this for recency
+      ts:Number.isFinite(m&&m.ts)?m.ts:0,
+      // per-message attachments (client downscales images to <1.5 MB base64; caps here are defense in depth)
+      atts:Array.isArray(m&&m.atts)?m.atts.slice(0,100).map(a=>({
+        kind:a&&a.kind==='image'?'image':'text',
+        name:String(a&&a.name||'').slice(0,200),
+        dataUrl:a&&typeof a.dataUrl==='string'?a.dataUrl.slice(0,8000000):'',
+        text:a&&typeof a.text==='string'?a.text.slice(0,MAX_TEXT):'',
+        note:String(a&&a.note||'').slice(0,200)
+      })).filter(a=>a.dataUrl||a.text):[]
+    })):[],
+    // conversation-level documents, injected as context into every request of the chat
+    docs:Array.isArray(c&&c.docs)?c.docs.slice(0,100).map(d=>({
+      kind:'text',
+      name:String(d&&d.name||'').slice(0,200),
+      text:d&&typeof d.text==='string'?d.text.slice(0,MAX_TEXT):'',
+      note:String(d&&d.note||'').slice(0,200)
+    })).filter(d=>d.text):[],
+  };
+}
+function cleanNotebook(n){
+  return{
+    id:String(n&&n.id||'').slice(0,64),
+    title:String((n&&n.title)||'Notebook').slice(0,200),
+    createdAt:Number.isFinite(n&&n.createdAt)?n.createdAt:0,
+    summary:typeof n?.summary==='string'?n.summary.slice(0,32000):'',
+    detail:typeof n?.detail==='string'?n.detail.slice(0,16):'standard',
+    summaryDetail:typeof n?.summaryDetail==='string'?n.summaryDetail.slice(0,16):'',
+    summaryAt:Number.isFinite(n&&n.summaryAt)?n.summaryAt:0,
+    summaryHistory:Array.isArray(n&&n.summaryHistory)?n.summaryHistory.slice(0,10).map(v=>({
+      summary:typeof v?.summary==='string'?v.summary.slice(0,32000):'',
+      summaryAt:Number.isFinite(v&&v.summaryAt)?v.summaryAt:0,
+      summaryDetail:typeof v?.summaryDetail==='string'?v.summaryDetail.slice(0,16):'',
+      ...cleanCovered(v)
+    })).filter(v=>v.summary):[],
+    ...cleanCovered(n)
+  };
+}
+/* Every chat and notebook carries the rev of the save that last changed it. A client that
+   missed some saves can then tell what changed on another device and merge it. */
+function stampRevs(items,before,clean,rev){
+  const old=new Map((Array.isArray(before)?before:[]).map(x=>[x.id,x]));
+  return items.map(x=>{
+    const o=old.get(x.id);
+    return{...x,rev:o&&JSON.stringify(clean(o))===JSON.stringify(x)?o.rev||0:rev};
+  });
 }
 function parseCookies(req){
   const out={};
@@ -456,79 +532,35 @@ const server=http.createServer(async(req,res)=>{
       }
       const file=path.join(USER_DATA_DIR,u+'.json'); // u is validated -> no path traversal
       if(req.method==='GET'){
+        // the page says which sign-in it belongs to: another tab may have signed in as someone else
+        if(req.headers['x-csrf-token']&&!verifyCsrf(req,getSession(req)))return json(res,403,{error:'signed in again elsewhere'});
         let data;try{data=loadUserData(file)}catch(e){return json(res,500,{error:e.message})}
-        if(!data)data={settings:{},chats:[],activeId:null};
+        if(!data)data={settings:{},chats:[],notebooks:[]};
         const etag='"'+(data.rev||0)+'"'; // rev is bumped on every PUT -> cheap change detection for other devices
         if(req.headers['if-none-match']===etag)return res.writeHead(304).end();
         return json(res,200,data,{ETag:etag});
       }
       const j=await readJSON(req);
-      // keep only the known shape (defense in depth)
-      const out={
-        settings:{
-          baseUrl:typeof j.settings?.baseUrl==='string'?j.settings.baseUrl.slice(0,512):'',
-          apiKey:typeof j.settings?.apiKey==='string'?j.settings.apiKey.slice(0,512):'',
-          model:typeof j.settings?.model==='string'?j.settings.model.slice(0,256):'',
-          systemPrompt:typeof j.settings?.systemPrompt==='string'?j.settings.systemPrompt.slice(0,8192):''
-        },
-        chats:Array.isArray(j.chats)?j.chats.slice(0,500).map(c=>({
-          id:String(c&&c.id||'').slice(0,64),
-          title:String((c&&c.title)||'Chat').slice(0,200),
-          createdAt:Number.isFinite(c&&c.createdAt)?c.createdAt:0,
-          notebookId:typeof c?.notebookId==='string'?c.notebookId.slice(0,64):null,
-          priority:!!(c&&c.priority),
-          // pass-1 digest cache for notebook summaries (regenerated when the chat changes)
-          digest:typeof c?.digest==='string'?c.digest.slice(0,8000):'',
-          digestMsgCount:Number.isFinite(c?.digestMsgCount)?c.digestMsgCount:0,
-          digestTok:Number.isFinite(c?.digestTok)?c.digestTok:0,
-          digestSourceCap:Number.isFinite(c?.digestSourceCap)?c.digestSourceCap:0,
-          digestAt:Number.isFinite(c?.digestAt)?c.digestAt:0,
-          digestVer:Number.isFinite(c?.digestVer)?c.digestVer:0,
-          messages:Array.isArray(c&&c.messages)?c.messages.slice(0,2000).map(m=>({
-            role:m&&m.role==='user'?'user':'assistant',
-            content:m&&typeof m.content==='string'?m.content:'',
-            reasoning:m&&typeof m.reasoning==='string'?m.reasoning:'',
-            // when the message was written — the notebook summary uses this for recency
-            ts:Number.isFinite(m&&m.ts)?m.ts:0,
-            // per-message attachments (client downscales images to <1.5 MB base64; caps here are defense in depth)
-            atts:Array.isArray(m&&m.atts)?m.atts.slice(0,6).map(a=>({
-              kind:a&&a.kind==='image'?'image':'text',
-              name:String(a&&a.name||'').slice(0,200),
-              dataUrl:a&&typeof a.dataUrl==='string'?a.dataUrl.slice(0,1600000):'',
-              text:a&&typeof a.text==='string'?a.text.slice(0,160000):'',
-              note:String(a&&a.note||'').slice(0,200)
-            })).filter(a=>a.dataUrl||a.text):[]
-          })):[],
-          // conversation-level documents, injected as context into every request of the chat
-          docs:Array.isArray(c&&c.docs)?c.docs.slice(0,10).map(d=>({
-            kind:'text',
-            name:String(d&&d.name||'').slice(0,200),
-            text:d&&typeof d.text==='string'?d.text.slice(0,160000):'',
-            note:String(d&&d.note||'').slice(0,200)
-          })).filter(d=>d.text):[],
-        })):[],
-        notebooks:Array.isArray(j.notebooks)?j.notebooks.slice(0,50).map(n=>({
-          id:String(n&&n.id||'').slice(0,64),
-          title:String((n&&n.title)||'Notebook').slice(0,200),
-          createdAt:Number.isFinite(n&&n.createdAt)?n.createdAt:0,
-          summary:typeof n?.summary==='string'?n.summary.slice(0,32000):'',
-          detail:typeof n?.detail==='string'?n.detail.slice(0,16):'standard',
-          summaryDetail:typeof n?.summaryDetail==='string'?n.summaryDetail.slice(0,16):'',
-          summaryAt:Number.isFinite(n&&n.summaryAt)?n.summaryAt:0,
-          summaryHistory:Array.isArray(n&&n.summaryHistory)?n.summaryHistory.slice(0,10).map(v=>({
-            summary:typeof v?.summary==='string'?v.summary.slice(0,32000):'',
-            summaryAt:Number.isFinite(v&&v.summaryAt)?v.summaryAt:0,
-            summaryDetail:typeof v?.summaryDetail==='string'?v.summaryDetail.slice(0,16):'',
-            ...cleanCovered(v)
-          })).filter(v=>v.summary):[],
-          ...cleanCovered(n)
-        })):[],
-        activeId:typeof j.activeId==='string'?j.activeId:null
-      };
+      if(!Array.isArray(j.chats)||!Array.isArray(j.notebooks))return json(res,400,{error:'chats and notebooks are required'});
+      if(j.chats.length>MAX_CHATS)return json(res,413,{error:'the limit of '+MAX_CHATS+' chats is reached. Export and delete some'});
+      if(j.notebooks.length>MAX_NOTEBOOKS)return json(res,413,{error:'the limit of '+MAX_NOTEBOOKS+' notebooks is reached. Delete some'});
+      const long=j.chats.find(c=>Array.isArray(c?.messages)&&c.messages.length>MAX_MESSAGES);
+      if(long)return json(res,413,{error:'the chat \u201C'+String(long.title||'').slice(0,60)+'\u201D has more than '+MAX_MESSAGES+' messages. Export or delete it'});
       // refuse to overwrite data we cannot decrypt (wrong/missing DATA_KEY)
       let cur;try{cur=loadUserData(file)}catch(e){return json(res,500,{error:e.message})}
-      const rev=(cur&&cur.rev||0)+1; // bumped on every write -> other devices detect the change via ETag
-      saveUserData(file,{...out,rev});
+      const curRev=cur&&cur.rev||0;
+      /* A save replaces everything, so it must be based on the newest state. Otherwise it would
+         undo what another device saved meanwhile: the client then merges and tries again.
+         Pages from before v1.8.0 send no baseRev and can't merge; they have to be reloaded. */
+      if(j.baseRev===undefined)return json(res,409,{error:'This page is outdated. Reload it.',rev:curRev});
+      if(j.baseRev!==curRev)return json(res,409,{error:'Changed on another device.',rev:curRev});
+      const rev=curRev+1; // bumped on every write -> other devices detect the change via ETag
+      saveUserData(file,{
+        settings:cleanSettings(j.settings),
+        chats:stampRevs(j.chats.map(cleanChat),cur&&cur.chats,cleanChat,rev),
+        notebooks:stampRevs(j.notebooks.map(cleanNotebook),cur&&cur.notebooks,cleanNotebook,rev),
+        rev
+      });
       return json(res,200,{ok:true,rev});
     }
 

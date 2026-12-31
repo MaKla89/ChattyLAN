@@ -120,7 +120,16 @@ it is promoted to admin automatically on the next start.
 
 Chats **sync across devices** for the same account: the server keeps a revision
 counter and the UI polls it (cheap `ETag`/`304` checks, every few seconds and on
-tab focus), so a conversation open on your phone and your laptop stays in step.
+tab focus), so a conversation open on your phone and your laptop stays in step. Changes made on
+two devices at the same time are merged. If both changed the same messages, for example by
+regenerating an answer, both versions are kept and one is called *(copy from this device)*.
+Which chat is open is remembered per browser.
+
+If the server can't be reached or you were signed out, changes stay in the open page and are
+saved as soon as that works again, so don't close it until the warning is gone.
+
+After an update, reload pages that are still open. A page from before v1.8.0 can no longer save,
+so that it can't overwrite newer chats.
 
 <details>
 <summary><b>No Docker?</b> Run the backend directly with Node.js (≥ 18)</summary>
@@ -230,7 +239,7 @@ same machine.
   and `chatty.nav` (sidebar open/closed state).
 
 Note: `localStorage` is per browser *and* per origin (`file://` vs `http://localhost:8000`
-are different stores), and has a ~5–10 MB quota. If it fills up, the app shows a warning
+are different stores; several tabs of the same origin share it and stay in step), and has a ~5–10 MB quota. If it fills up, the app shows a warning
 bar — export chats to file (download / MD) or delete old ones. File export/import has no size
 limit, so that's also the way to keep very large conversations: export → free space in
 the browser → re-import later via Import.

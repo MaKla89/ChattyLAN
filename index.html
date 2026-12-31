@@ -411,7 +411,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
 <script>
 "use strict";
 const $=s=>document.querySelector(s);
-const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active',nav:'chatty.nav',notebooks:'chatty.notebooks',nbOpen:'chatty.nbOpen'};
+const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active',nav:'chatty.nav',notebooks:'chatty.notebooks',nbOpen:'chatty.nbOpen',srvActive:'chatty.srvActive'};
 
 /* shown in the sidebar and on the login screen; lives here because a lone index.html and the
    Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
@@ -456,6 +456,8 @@ let summaryStatus='';    // progress line shown while pass 1 digests long chats
 let summaryLiveEl=null;  // the overview card to paint the streaming text into
 let models=[];
 let streaming=false,aborter=null;
+let streamJob=null;      // the answer being generated: {chat, am, old, attach}
+let summaryAborter=null; // stops a notebook summary, used by the logout
 let sending=false; // synchronous guard against double-submit before streaming starts
 
 /* ---------- auth + storage (server-backed when available, localStorage fallback) ---------- */
@@ -465,30 +467,207 @@ let isAdmin=false;         // admin account (INITIAL_USER) -> gets the "Users" b
 let csrfToken=null;        // CSRF token from /api/me, sent with state-changing requests
 let regOpenFlag=true,maxUsersFlag=10;
 let saveTimer=null;
-let serverRev=0;   // rev of the last server state we saw or wrote (change detection across devices)
-let dirty=false;   // local changes not yet pushed to the server
+let ready=false;       // the stored chats are loaded. Nothing is ever saved before that
+let needsLogin=false;  // the session ended while the page was open; unsaved changes wait for the sign-in
+let serverRev=-1;      // rev of the server state that `synced` stands for
+let dirty=false;       // local changes not yet stored on the server
+let edits=0;           // counts calls of save(), to notice changes made while a save is running
+let retryAt=0,retryWait=0; // the next attempt after a failed save
+let saveErrorShown=false;
+const MAX_SAVE=24*1024*1024; // same limit as MAX_BODY in server.js
+/* The last state shared with the server (or, in single-file mode, with the other tabs), one
+   JSON string per chat and notebook. Comparing with it tells what changed here since then. */
+let synced={chats:new Map(),notebooks:new Map(),settings:{}};
+let lsSeen={};         // raw localStorage values that `synced` stands for
 function load(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch{return d}}
+const cleanSettings=s=>({baseUrl:s?.baseUrl||'',apiKey:s?.apiKey||'',model:s?.model||'',systemPrompt:s?.systemPrompt||''});
+
+/* ---------- merging ----------
+   Every save replaces the whole stored state, so it has to include what another device or tab
+   stored in the meantime. A three-way merge: compare both sides with the last shared state. */
+/* Merge two versions of one chat into the local object. Returns null, or a copy of the local
+   version when the two can't be combined (a message that one side removed or regenerated). */
+function mergeChat(l,r,b){
+  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
+  const sig=m=>m&&[m.role,m.content,m.ts||0,(m.atts||[]).length];
+  const base=b?b.messages:[];
+  const key=(m,i)=>m.role+(m.ts||'#'+i);
+  const [bk,lk,rk]=[base,l.messages,r.messages].map(a=>a.map(key));
+  const sigs=a=>a.map(sig);
+  const fields=()=>{
+    for(const k of new Set([...Object.keys(l),...Object.keys(r)])){
+      if(k==='id'||k==='messages'||k==='rev')continue;
+      if(!same(l[k],b&&b[k])||!(k in r))continue; // changed here, or only known here
+      l[k]=r[k];
+    }
+  };
+  const old=i=>base[bk.indexOf(rk[i])],mine=i=>l.messages[lk.indexOf(rk[i])];
+  // take the remote messages, but keep the local object of one that is the same (it may be streaming)
+  if(same(sigs(l.messages),sigs(base))||same(sigs(l.messages),sigs(r.messages)))
+    l.messages=r.messages.map((m,i)=>same(sig(mine(i)),sig(m))?mine(i):m);
+  else if(!same(sigs(r.messages),sigs(base))){
+    const unique=a=>new Set(a).size===a.length;
+    if(!unique(lk)||!unique(rk)||bk.some(k=>!lk.includes(k)||!rk.includes(k))){
+      const copy={...r};
+      l.id=newId();l.title+=' (copy from this device)';
+      return copy;
+    }
+    const out=[];
+    r.messages.forEach((m,i)=>{
+      const a=mine(i),b=old(i);
+      out.push(a&&(same(sig(a),sig(m))||!b||!same(sig(a),sig(b)))?a:m);
+    });
+    l.messages.forEach((m,i)=>{if(!rk.includes(lk[i]))out.push(m)});
+    l.messages=out;
+  }
+  fields();
+  return null;
+}
+/* Two versions of one notebook: the summary and what belongs to it stay together */
+function mergeNotebook(l,r,b){
+  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
+  const SUM=['summary','summaryAt','summaryDetail','covered','coveredPriority','summaryHistory'];
+  const changed=x=>!b||x.summary!==b.summary||x.summaryAt!==b.summaryAt;
+  if(changed(r)){
+    const both=changed(l)&&l.summary!==r.summary,keep=both&&(l.summaryAt||0)>=(r.summaryAt||0);
+    const lost=both&&summarySnapshot(keep?r:l);
+    if(!keep)for(const k of SUM)l[k]=r[k];
+    if(lost&&lost.summary)l.summaryHistory=[lost,...(l.summaryHistory||[])].slice(0,10);
+  }
+  for(const k of Object.keys(r))if(k!=='id'&&k!=='rev'&&!SUM.includes(k)&&same(l[k],b&&b[k]))l[k]=r[k];
+  return null;
+}
+/* Merge a list. isNew(remoteItem, baseString) tells whether the other side changed an item.
+   Local objects are updated in place, because a running answer or summary holds on to them.
+   Returns the merged items, the new base, and the ids whose content changed here. */
+function mergeLists(base,local,remote,isNew,merge,str){
+  const rem=new Map(remote.map(x=>[x.id,x])),loc=new Set(local.map(x=>x.id));
+  const items=[],next=new Map(),touched=new Set();
+  for(const r of remote){ // unknown here: added there, or deleted here
+    if(loc.has(r.id))continue;
+    const b=base.get(r.id);
+    if(b!==undefined&&!isNew(r,b)){next.set(r.id,b);continue}
+    items.push(r);next.set(r.id,JSON.stringify(r));touched.add(r.id);
+  }
+  for(const l of local){
+    const id=l.id,b=base.get(id),r=rem.get(id),mine=str(l)!==b||!!(streamJob&&streamJob.chat===l);
+    if(!r){ // added here, or deleted there: a deletion loses against a change
+      if(b===undefined||mine)items.push(l);else touched.add(id);
+      continue;
+    }
+    items.push(l);
+    if(!isNew(r,b)){next.set(id,b);continue}
+    next.set(id,JSON.stringify(r));touched.add(id);
+    if(mine){
+      const other=merge(l,r,b===undefined?null:JSON.parse(b));
+      if(other)items.push(other);
+    }else{
+      for(const k of Object.keys(l))delete l[k];
+      Object.assign(l,r);
+    }
+  }
+  return {items,base:next,touched};
+}
+function mergeSettings(base,local,remote){
+  const out={};
+  for(const k of Object.keys(remote))out[k]=local[k]!==base[k]?local[k]:remote[k];
+  return out;
+}
+/* what is stored of a chat: while an answer is regenerated, still the previous one */
+function chatString(c){
+  if(streamJob&&streamJob.old&&streamJob.chat===c)
+    return JSON.stringify({...c,messages:c.messages.map(m=>m===streamJob.am?streamJob.old:m)});
+  return JSON.stringify(c);
+}
+const mergePaused=()=>!!(streamJob&&streamJob.old); // chatString() isn't what's in memory then
+function snapshot(){
+  return {chats:new Map(chats.map(c=>[c.id,chatString(c)])),
+    notebooks:new Map(notebooks.map(n=>[n.id,JSON.stringify(n)])),settings:cleanSettings(settings)};
+}
+function sameState(a,b){
+  const eq=(x,y)=>x.size===y.size&&[...x].every(([k,v])=>y.get(k)===v);
+  return eq(a.chats,b.chats)&&eq(a.notebooks,b.notebooks)&&JSON.stringify(a.settings)===JSON.stringify(b.settings);
+}
+const listJSON=m=>'['+[...m.values()].join(',')+']';
+/* take over what another device or tab stored, keeping what changed here */
+function absorb(remote,isNew){
+  const openId=activeId,open=activeChat();
+  const c=mergeLists(synced.chats,chats,Array.isArray(remote.chats)?remote.chats:[],isNew,mergeChat,chatString);
+  const n=mergeLists(synced.notebooks,notebooks,Array.isArray(remote.notebooks)?remote.notebooks:[],isNew,mergeNotebook,x=>JSON.stringify(x));
+  const theirs=cleanSettings(remote.settings),mine=cleanSettings(settings),merged=mergeSettings(synced.settings,mine,theirs);
+  chats=c.items;notebooks=n.items;
+  synced={chats:c.base,notebooks:n.base,settings:theirs};
+  if(JSON.stringify(merged)!==JSON.stringify(mine)){
+    const server=merged.baseUrl!==mine.baseUrl||merged.apiKey!==mine.apiKey;
+    Object.assign(settings,merged);bindValues();if(server)scheduleModels();
+  }
+  if(open&&chats.includes(open))activeId=open.id; // it may have become a copy with its own id
+  else if(open){activeId=null;if(view==='chat')showError('This chat was deleted on another device.')}
+  if(activeNotebookId&&!activeNotebook()){activeNotebookId=null;view='chat'}
+  if(!c.touched.size&&!n.touched.size)return;
+  if(!document.querySelector('.renameInput'))renderChatList(); // else the rename does it when it ends
+  if(view==='notebook'||openId&&c.touched.has(openId))rerender();else updateCtxBar();
+}
+
+/* ---------- saving ---------- */
+function saveError(msg){saveErrorShown=true;showError(msg)}
+function saveWorked(){if(saveErrorShown){saveErrorShown=false;clearError()}}
+function lsRead(){return {c:localStorage.getItem(LS.chats),n:localStorage.getItem(LS.notebooks),s:localStorage.getItem(LS.settings)}}
+/* single-file mode: another tab of the same browser may have stored something */
+function lsAbsorb(){
+  const now=lsRead();
+  if(now.c===lsSeen.c&&now.n===lsSeen.n&&now.s===lsSeen.s)return;
+  let list;try{list=JSON.parse(now.c)}catch{}
+  if(!ready&&!Array.isArray(list))list=[]; // first load, nothing stored yet
+  // else the site data was cleared in the meantime: keep what this tab has
+  if(Array.isArray(list))absorb({chats:list,notebooks:load(LS.notebooks,[]),settings:load(LS.settings,{})},(r,b)=>JSON.stringify(r)!==b);
+  lsSeen=now;
+}
 function loadLocalData(){
-  settings=load(LS.settings,{baseUrl:'',apiKey:'',model:'',systemPrompt:''});
-  chats=load(LS.chats,[]);
-  notebooks=load(LS.notebooks,[]);
+  chats=[];notebooks=[];settings=cleanSettings(null);
+  synced={chats:new Map(),notebooks:new Map(),settings:cleanSettings(null)};
+  lsSeen={};activeId=null;
+  lsAbsorb();
+  ready=true;
+  bindValues();
   nbOpenSet=new Set(load(LS.nbOpen,[]));
-  activeId=localStorage.getItem(LS.active)||null;
+  restoreActive();
 }
 function lsSave(){
   try{
+    if(mergePaused()){const now=lsRead();if(now.c!==lsSeen.c||now.n!==lsSeen.n)return} // saved when the answer is there
+    else lsAbsorb();
+    const snap=snapshot();
     localStorage.setItem(LS.settings,JSON.stringify(settings));
-    localStorage.setItem(LS.chats,JSON.stringify(chats));
-    localStorage.setItem(LS.notebooks,JSON.stringify(notebooks));
-    localStorage.setItem(LS.nbOpen,JSON.stringify([...nbOpenSet]));
-    if(activeId)localStorage.setItem(LS.active,activeId);
+    localStorage.setItem(LS.chats,listJSON(snap.chats));
+    localStorage.setItem(LS.notebooks,listJSON(snap.notebooks));
+    synced=snap;lsSeen=lsRead();
+    saveWorked();
   }catch(e){
-    showError('Browser storage is full or unavailable \u2014 changes are NOT being saved. Export chats to file (\u2B07 / MD) or delete old ones.');
+    saveError('Browser storage is full or unavailable \u2014 changes are NOT being saved. Export chats to file (\u2B07 / MD) or delete old ones.');
   }
 }
+window.addEventListener('storage',e=>{
+  if(ready&&!serverMode&&!mergePaused()&&[LS.chats,LS.notebooks,LS.settings].includes(e.key))lsAbsorb();
+});
+/* which chat is open is a matter of this browser, not of the account */
+function saveActive(){
+  try{
+    if(!serverMode){if(activeId)localStorage.setItem(LS.active,activeId)}
+    else localStorage.setItem(LS.srvActive,JSON.stringify({user:loggedInUser,id:activeId}));
+  }catch{}
+}
+function restoreActive(){
+  const s=serverMode?load(LS.srvActive,null):null;
+  activeId=serverMode?(s&&s.user===loggedInUser?s.id:null):localStorage.getItem(LS.active);
+  if(!activeChat())activeId=chats.length?[...chats].sort((a,b)=>chatTime(b)-chatTime(a))[0].id:null;
+}
 function save(){
+  if(!ready)return;
   // sidebar expansion state is a per-device UI preference, persisted in both modes
   try{localStorage.setItem(LS.nbOpen,JSON.stringify([...nbOpenSet]))}catch{}
+  saveActive();
+  edits++;
   if(serverMode){
     dirty=true;
     clearTimeout(saveTimer);
@@ -502,35 +681,96 @@ function mutate(fn,...renders){
   save();
   for(const r of renders)if(typeof r==='function')r();
 }
-async function pushData(){
+/* Saves and pulls run one after the other: a pull that started before a save would
+   otherwise bring back the state from before it. */
+let syncQueue=Promise.resolve(),syncBusy=0;
+function queued(fn){
+  syncBusy++;
+  const p=syncQueue.then(fn).finally(()=>{syncBusy--});
+  syncQueue=p.catch(()=>{});
+  return p;
+}
+function dataRequest(opts={}){
+  return fetch('api/data',{signal:AbortSignal.timeout?.(120000),...opts,
+    headers:{...opts.headers,'X-CSRF-Token':csrfToken||''}});
+}
+const saveBody=snap=>'{"baseRev":'+serverRev+',"settings":'+JSON.stringify(snap.settings)+
+  ',"chats":'+listJSON(snap.chats)+',"notebooks":'+listJSON(snap.notebooks)+'}';
+/* fetch the server's state and merge it. false when that wasn't possible */
+async function pull(){
+  const user=loggedInUser;
+  const res=await dataRequest({headers:{'If-None-Match':'"'+serverRev+'"'}});
+  if(res.status===304)return true;
+  if(res.status===401||res.status===403)return await sessionLost()&&pull();
+  if(!res.ok)throw new Error((await res.json().catch(()=>({}))).error||'HTTP '+res.status);
+  const j=await res.json();
+  if(user!==loggedInUser||mergePaused())return false;
+  const rev=j.rev||0,seen=serverRev;
+  // a lower rev means that a backup was restored on the server: then everything counts as new
+  absorb(j,x=>rev<seen||(x.rev||0)>seen);
+  serverRev=rev;
+  return true;
+}
+const pushData=()=>{clearTimeout(saveTimer);return queued(push)};
+async function push(){
+  const user=loggedInUser;
+  const failed=(why,retry=true)=>{
+    retryWait=Math.min(60000,retryWait*2||5000);retryAt=Date.now()+(retry?retryWait:Infinity);
+    saveError('Could not save to the server'+(why?' ('+why+')':'')+' \u2014 changes are only in this browser tab for now.'+(retry?' Trying again automatically.':''));
+  };
   try{
-    const headers={'Content-Type':'application/json'};
-    if(csrfToken)headers['X-CSRF-Token']=csrfToken;
-    const res=await fetch('api/data',{method:'PUT',headers,body:JSON.stringify({settings,chats,notebooks,activeId})});
-    if(res.ok){const j=await res.json().catch(()=>({}));serverRev=j.rev??serverRev+1;dirty=false}
-    else showError('Could not save to server \u2014 changes are only in this browser tab for now.');
-  }
-  catch(e){showError('Could not save to server \u2014 changes are only in this browser tab for now.')}
+    for(let i=0;i<6;i++){
+      if(!serverMode||!ready||needsLogin||mergePaused())return;
+      const snap=snapshot(),n=edits;
+      if(sameState(snap,synced)){dirty=false;saveWorked();return}
+      const body=saveBody(snap);
+      if(new Blob([body]).size>MAX_SAVE){failed('your history is larger than '+fmtSize(MAX_SAVE)+'. Export and delete some chats, attachments take the most space',false);return}
+      const res=await dataRequest({method:'PUT',headers:{'Content-Type':'application/json'},body});
+      if(user!==loggedInUser)return;
+      if(res.ok){
+        serverRev=(await res.json()).rev;synced=snap;
+        retryAt=retryWait=0;
+        if(edits===n){dirty=false;saveWorked();return}
+        continue;
+      }
+      if(res.status===409){if(await pull())continue;return} // saved on another device: merge, then try again
+      if(res.status===401||res.status===403){if(await sessionLost())continue;return}
+      const e=(await res.json().catch(()=>({}))).error;
+      failed(e||'HTTP '+res.status,res.status!==413&&res.status!==400);
+      return;
+    }
+    failed('');
+  }catch(e){if(user===loggedInUser)failed('')}
+}
+/* The server no longer accepts this page's session. True when it can go on: the same user
+   signed in again in another tab. Otherwise ask for the password, and keep everything. */
+async function sessionLost(){
+  const res=await fetch('api/me');
+  if(res.ok){
+    const me=await res.json();
+    if(me.user===loggedInUser&&me.csrf!==csrfToken){csrfToken=me.csrf;return true}
+  }else if(res.status!==401)throw new Error('HTTP '+res.status);
+  if(!ready)return false;
+  needsLogin=true;
+  setAuthMode('login');
+  $('#authUser').value=loggedInUser;$('#authPass').value='';
+  authErr.textContent='You were signed out. Sign in again'+(dirty?' to save your latest changes.':'.');
+  closeSettings();showAuth();$('#authPass').focus();
+  return false;
 }
 
 /* cross-device sync: poll the server for changes made by other devices of the same user.
-   Unchanged polls are cheap (ETag -> 304, no body). While streaming we skip pulling so an
-   in-flight reply is never clobbered; pending local changes are flushed before a pull. */
+   Unchanged polls are cheap (ETag -> 304, no body). */
 async function pollSync(){
-  // while a summary call is in flight, a pull would replace the notebook object it
-  // writes its result into -> skip the pull, the next one reconciles
-  if(!serverMode||streaming||summaryBusy||document.hidden)return;
-  try{
-    const res=await fetch('api/data',{headers:{'If-None-Match':'"'+serverRev+'"'}});
-    if(res.status===304||!res.ok)return;
-    const j=await res.json();
-    if((j.rev||0)===serverRev)return;
-    if(dirty){clearTimeout(saveTimer);pushData();return} // flush ours first; the next poll reconciles
-    applyServerData(j);
-  }catch{}
+  if(!serverMode||!ready||needsLogin||syncBusy||mergePaused())return;
+  if(dirty){if(Date.now()>=retryAt)pushData();return} // this merges, too
+  if(!document.hidden)queued(pull).catch(()=>{});
 }
 setInterval(pollSync,5000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollSync()});
+document.addEventListener('visibilitychange',()=>{
+  // a phone may end a page in the background without any further event
+  if(!document.hidden)pollSync();else if(serverMode&&dirty)pushData();
+});
 function bindValues(){
   $('#baseUrl').value=settings.baseUrl||'';
   $('#model').value=settings.model||'';
@@ -577,73 +817,115 @@ async function apiJSON(url,method,body){
   if(!res.ok)throw new Error(j.error||('HTTP '+res.status));
   return j;
 }
-function applyServerData(j){
-  serverRev=j.rev||0;
-  const s={baseUrl:j.settings?.baseUrl||'',apiKey:j.settings?.apiKey||'',model:j.settings?.model||'',systemPrompt:j.settings?.systemPrompt||''};
-  chats=Array.isArray(j.chats)?j.chats:[];
-  notebooks=Array.isArray(j.notebooks)?j.notebooks:[];
-  activeId=j.activeId||null;
-  if(activeNotebookId&&!notebooks.some(n=>n.id===activeNotebookId)){activeNotebookId=null;view='chat'}
-  if(JSON.stringify(s)!==JSON.stringify(settings)){settings=s;bindValues()} // don't clobber half-typed settings fields
-  renderChatList();renderMessages();updateCtxBar();
-}
+/* first load after signing in. Throws when it fails; nothing can be saved until it worked */
 async function loadServerData(){
-  const j=await apiJSON('api/data','GET');
-  applyServerData(j);
+  ready=false;
+  chats=[];notebooks=[];settings=cleanSettings(null);activeId=null;activeNotebookId=null;view='chat';
+  synced={chats:new Map(),notebooks:new Map(),settings:cleanSettings(null)};
+  serverRev=-1;dirty=false;retryAt=retryWait=0;
+  let ok=false;
+  try{ok=await queued(pull)}catch(e){throw new Error('Could not load your chats ('+e.message+').')}
+  if(!ok)throw new Error('Could not load your chats.');
+  ready=true;
+  restoreActive();
+}
+function showApp(){
+  if(!activeChat())newChat();
+  bindValues();renderChatList();renderMessages();fetchModels();updateCtxBar();
+}
+async function signedIn(me){
+  const again=needsLogin&&me.user===loggedInUser;
+  loggedInUser=me.user;isAdmin=!!me.admin;serverMode=true;csrfToken=me.csrf||null;
+  if(!again)await loadServerData();
+  needsLogin=false;
+  $('#authPass').value='';
+  hideAuth();showUserChip();
+  if(again){dirty=true;pushData()}
+  else{closeSettings();showApp()}
 }
 async function doAuth(){
   const u=$('#authUser').value.trim(),p=$('#authPass').value;
   authErr.textContent='';
+  if(needsLogin&&u.toLowerCase()!==loggedInUser.toLowerCase()){
+    if(!sameState(snapshot(),synced)&&!confirm('Changes of '+loggedInUser+' are not saved yet. Discard them and continue as '+u+'?'))return;
+    clearSession();
+  }
   $('#authSubmit').disabled=true;
   try{
     const mode=authForm.dataset.mode||'login';
-    const j=await apiJSON(mode==='login'?'api/login':'api/register','POST',{username:u,password:p});
-    loggedInUser=j.user;isAdmin=!!j.admin;serverMode=true;
-    // Fetch /api/me to get the CSRF token
-    try{const me=await apiJSON('api/me','GET');csrfToken=me.csrf||null}catch{}
-    await loadServerData();
-    hideAuth();closeSettings();showUserChip();bindValues();
-    if(!chats.length)newChat();else if(!activeChat())activeId=chats[0].id;
-    renderChatList();renderMessages();fetchModels();updateCtxBar();
+    await apiJSON(mode==='login'?'api/login':'api/register','POST',{username:u,password:p});
+    await signedIn(await apiJSON('api/me','GET')); // also has the CSRF token
   }catch(e){authErr.textContent=e.message}
   finally{$('#authSubmit').disabled=false}
 }
 function showUserChip(){$('#userName').textContent=loggedInUser||'';$('#usersBox').style.display=isAdmin?'flex':'none';$('#userChip').style.display='block'}
-async function logout(){
-  if(streaming&&aborter)aborter.abort(); // stop the stream BEFORE flipping modes, else its
-  // finally-block would save the server user's chats into local mode's localStorage
-  const logoutHeaders={};
-  if(csrfToken)logoutHeaders['X-CSRF-Token']=csrfToken;
-  try{await fetch('api/logout',{method:'POST',headers:logoutHeaders})}catch{}
+/* forget everything of the user, so that the next one to sign in here sees none of it */
+function clearSession(){
+  ready=false;needsLogin=false;
+  if(aborter)aborter.abort();
+  if(summaryAborter)summaryAborter.abort();
+  clearTimeout(saveTimer);
   serverMode=false;loggedInUser=null;isAdmin=false;csrfToken=null;models=[];
-  serverRev=0;dirty=false;
-  view='chat';activeNotebookId=null; // the local notebooks are unrelated to the server ones
+  serverRev=-1;dirty=false;
+  chats=[];notebooks=[];settings=cleanSettings(null);activeId=null;activeNotebookId=null;view='chat';
+  synced={chats:new Map(),notebooks:new Map(),settings:cleanSettings(null)};
+  pendingAtts=[];renderPendingBar();
+  input.value='';input.style.height='auto';
+  saveErrorShown=false;clearError();
   closeUsersDrop();closeUserDrop();
   $('#usersBox').style.display='none';
   $('#userChip').style.display='none';
+  bindValues();renderChatList();renderMessages();setStatus('','no server');
+}
+async function logout(){
+  closeUserDrop();
+  if(streaming&&aborter){aborter.abort();await streamJob?.done}
+  await pushData(); // waits for a running save, too
+  if(needsLogin)return; // the session is over already; the sign-in screen is showing
+  if(!sameState(snapshot(),synced)&&!confirm('Your latest changes could not be saved to the server. Log out anyway and lose them?'))return;
+  let res=null;
+  try{res=await fetch('api/logout',{method:'POST',headers:{'X-CSRF-Token':csrfToken||''}})}catch{}
+  if(!res||!res.ok&&res.status!==403){showError('Could not log out \u2014 the server did not answer. You are still signed in.');return}
+  clearSession();
+  $('#authUser').value='';$('#authPass').value='';
   setAuthMode('login');showAuth();
-  loadLocalData();bindValues();
-  if(!chats.length)newChat();else if(!activeChat())activeId=chats[0].id;
-  renderChatList();renderMessages();fetchModels();updateCtxBar();
+}
+/* the page is there but the server doesn't answer: say so instead of showing an empty app */
+function showOffline(msg,signIn){
+  showAuth();
+  authForm.style.display='none';$('#authSub').textContent=msg;
+  authAlt.innerHTML='';
+  const b=document.createElement('button');b.type='button';b.className='authLink';b.textContent='Try again';
+  b.onclick=()=>location.reload();
+  authAlt.appendChild(b);
+  if(!signIn)return;
+  const a=document.createElement('button');a.type='button';a.className='authLink';a.textContent='Sign in with another account';
+  a.onclick=()=>{authForm.style.display='';setAuthMode('login')};
+  authAlt.appendChild(a);
 }
 async function initAuth(){
   let status=null;
-  if(location.protocol!=='file:'){ // fetch() doesn't work on file:// at all
-    try{status=await apiJSON('api/status','GET')}catch{}
+  if(/^https?:$/.test(location.protocol)){ // fetch() doesn't work on file:// at all
+    try{
+      const res=await fetch('api/status');
+      if(res.ok)status=await res.json().catch(()=>null);
+      else if(res.status>=500||res.status===429){showOffline('The ChattyLAN server has a problem (HTTP '+res.status+').');return}
+    }catch{showOffline('The ChattyLAN server can\u2019t be reached.');return}
   }
-  if(!status){ // no backend (file:// or plain static hosting) -> original local mode
-    hideAuth();loadLocalData();return;
+  if(!status||typeof status.canRegister!=='boolean'){ // no backend (file:// or plain static hosting) -> original local mode
+    hideAuth();loadLocalData();showApp();
+    if(!settings.baseUrl)openSettings(); // nudge the user straight into the settings
+    return;
   }
-  regOpenFlag=!!status.canRegister;maxUsersFlag=status.maxUsers||10;
+  regOpenFlag=status.canRegister;maxUsersFlag=status.maxUsers||10;
   renderAuthAlt();
+  let me=null;
   try{
-    const me=await apiJSON('api/me','GET');
-    loggedInUser=me.user;isAdmin=!!me.admin;serverMode=true;csrfToken=me.csrf||null;
-    await loadServerData();
-    hideAuth();showUserChip();
-  }catch{
-    showAuth(); // server present, not logged in -> stay on the login screen
-  }
+    const res=await fetch('api/me');
+    if(res.ok)me=await res.json();
+    else if(res.status!==401)throw new Error('HTTP '+res.status);
+    if(me)await signedIn(me);else showAuth();
+  }catch(e){showOffline(e.message,!!me)}
 }
 
 /* ---------- admin: registered users dropdown ---------- */
@@ -899,9 +1181,10 @@ function enhanceCodeBlocks(root){
 }
 
 /* ---------- chats ---------- */
+function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 function activeChat(){return chats.find(c=>c.id===activeId)||null}
 function newChat(nbId){
-  const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'New chat',messages:[],createdAt:Date.now(),
+  const c={id:newId(),title:'New chat',messages:[],createdAt:Date.now(),
     notebookId:typeof nbId==='string'?nbId:null};
   mutate(()=>{chats.unshift(c);activeId=c.id;view='chat'},renderChatList,renderMessages);
   return c;
@@ -925,6 +1208,7 @@ function groupLabel(ts){
 function deleteChat(id){
   const c=chats.find(x=>x.id===id);
   if(c&&!confirm('Delete chat \u201C'+c.title+'\u201D? This cannot be undone.'))return;
+  if(streamJob&&streamJob.chat===c)aborter.abort();
   mutate(()=>{
     chats=chats.filter(x=>x.id!==id);
     if(activeId===id)activeId=chats[0]?chats[0].id:null;
@@ -943,7 +1227,7 @@ function nbTime(n){
   return Number.isFinite(t)?t:0;
 }
 function newNotebook(){
-  const n={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'New notebook',
+  const n={id:newId(),title:'New notebook',
     createdAt:Date.now(),summary:'',summaryAt:0,covered:{},coveredPriority:[],summaryHistory:[]};
   mutate(()=>{
     notebooks.push(n);nbOpenSet.add(n.id);
@@ -1255,7 +1539,7 @@ async function generateNotebookSummary(nb){
   const inner=incremental||all; // the chats this run reads
   summaryBusy=true;summaryBusyNbId=nb.id;summaryStream='';summaryStatus='';summaryLiveEl=null;
   renderMessages(); // overview shows the progress line and receives the live card
-  const abort=new AbortController();
+  const abort=summaryAborter=new AbortController();
   /* idle-based timeout instead of a wall-clock cap: local models can need minutes of
      prefill before the FIRST token arrives (generous window), but once tokens flow,
      60s of silence means the backend is gone. Every network chunk re-arms it. */
@@ -1313,6 +1597,7 @@ async function generateNotebookSummary(nb){
       ?PROMPTS.summaryUpdateUser(nb.title,nb.summary,material,det.words,hasPriority)
       :PROMPTS.summaryUser(nb.title,material,det.words,hasPriority);
     summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
+    if(!notebooks.includes(nb))throw new Error('the notebook was deleted.');
     // Save the current summary to history before replacing it
     if(nb.summary){
       nb.summaryHistory=nb.summaryHistory||[];
@@ -1327,11 +1612,11 @@ async function generateNotebookSummary(nb){
     nb.coveredPriority=used.filter(x=>x.p).map(x=>x.id);
     clearError();
   }catch(e){
-    showError('Could not update the notebook summary: '+(e.name==='AbortError'?'no model response \u2014 timed out while waiting. The model may still be loading, or a chat is too long for this model\u2019s context. The previous summary is kept; digests already computed are cached and reused.':e.message));
+    if(ready)showError('Could not update the notebook summary: '+(e.name==='AbortError'?'no model response \u2014 timed out while waiting. The model may still be loading, or a chat is too long for this model\u2019s context. The previous summary is kept; digests already computed are cached and reused.':e.message));
   }finally{
     clearTimeout(idleTimer);
     if(rafId)cancelAnimationFrame(rafId);
-    summaryBusy=false;summaryBusyNbId=null;summaryStream='';summaryStatus='';summaryLiveEl=null;
+    summaryAborter=null;summaryBusy=false;summaryBusyNbId=null;summaryStream='';summaryStatus='';summaryLiveEl=null;
     save();renderChatList();
     if(view==='notebook'&&activeNotebook()===nb)renderMessages();
   }
@@ -1485,7 +1770,7 @@ function importChat(file){
           ts:Number.isFinite(m.ts)?m.ts:(typeof m.at==='string'&&Date.parse(m.at))||0,
           atts:Array.isArray(m.atts)?m.atts.filter(a=>a&&(a.kind==='image'?typeof a.dataUrl==='string':typeof a.text==='string')).map(a=>({kind:a.kind==='image'?'image':'text',name:String(a.name||'').slice(0,200),dataUrl:a.dataUrl,text:a.text,note:String(a.note||'').slice(0,200)})):[]}));
       if(!msgs.length)throw new Error('no valid messages in file');
-      const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),
+      const c={id:newId(),
         title:(typeof d.title==='string'&&d.title)||'Imported chat',messages:msgs,createdAt:Date.now(),
         docs:Array.isArray(d.docs)?d.docs.filter(x=>x&&typeof x.text==='string').slice(0,ATT.maxDocs).map(x=>({kind:'text',name:String(x.name||'').slice(0,200),text:x.text,note:String(x.note||'').slice(0,200)})):[]};
       chats.unshift(c);activeId=c.id;save();renderChatList();renderMessages();clearError();
@@ -1737,10 +2022,20 @@ function renderMessages(){
     }
     inner.appendChild(e);updateCtxBar();return;
   }
-  chat.messages.forEach((m,i)=>inner.appendChild(msgEl(m,i,!streaming&&i===chat.messages.length-1)));
+  const job=streamJob&&streamJob.chat===chat?streamJob:null;
+  chat.messages.forEach((m,i)=>{
+    const el=inner.appendChild(msgEl(m,i,!streaming&&i===chat.messages.length-1));
+    if(job&&m===job.am)job.attach(el);
+  });
   enhanceCodeBlocks(inner);
   scrollBottom(true);
   updateCtxBar();
+}
+/* draw again without moving what the user is looking at */
+function rerender(){
+  const m=$('#messages'),top=m.scrollTop,low=view==='chat'&&nearBottom();
+  renderMessages();
+  if(!low)m.scrollTop=top;
 }
 /* ---------- notebook overview (main pane when a notebook is clicked) ---------- */
 function renderNotebookOverview(){
@@ -1946,18 +2241,20 @@ function clearError(){$('#errorBar').style.display='none'}
 async function send(){
   if(sending||streaming||view==='notebook')return;
   const text=$('#input').value.trim();
-  const ready=pendingAtts.filter(a=>a.status==='ready');
-  if(!text&&!ready.length)return;
+  if(!text&&!pendingAtts.length)return;
+  const open=pendingAtts.find(a=>a.status!=='ready');
+  if(open){showError('\u201C'+open.name+'\u201D '+(open.status==='reading'?'is still being read. Send again in a moment.':'could not be read. Remove it, then send again.'));return}
+  const atts=pendingAtts;
   if(!normalizeBase(settings.baseUrl)){showError('Enter a server URL first.');return}
   sending=true;
   clearError();
   const chat=activeChat()||newChat();
   const msg={role:'user',content:text,ts:Date.now()};
-  if(ready.length)msg.atts=ready.map(a=>a.kind==='image'
+  if(atts.length)msg.atts=atts.map(a=>a.kind==='image'
     ?{kind:'image',name:a.name,dataUrl:a.dataUrl,note:a.note||''}
     :{kind:'text',name:a.name,text:a.text,note:a.note||''});
   chat.messages.push(msg);
-  if(chat.title==='New chat')chat.title=text?(text.length>42?text.slice(0,42)+'\u2026':text):(ready[0].name.length>42?ready[0].name.slice(0,42)+'\u2026':ready[0].name);
+  if(chat.title==='New chat')chat.title=text?(text.length>42?text.slice(0,42)+'\u2026':text):(atts[0].name.length>42?atts[0].name.slice(0,42)+'\u2026':atts[0].name);
   pendingAtts=[];renderPendingBar();
   save();renderChatList();
   {const inp=$('#input');inp.value='';inp.style.height='auto';}
@@ -1973,10 +2270,10 @@ async function regenerate(){
   const chat=activeChat();if(!chat)return;
   sending=true;
   clearError();
-  if(chat.messages.length&&chat.messages[chat.messages.length-1].role==='assistant')chat.messages.pop();
-  save();
+  let old=null;
+  if(chat.messages.length&&chat.messages[chat.messages.length-1].role==='assistant')old=chat.messages.pop();
   try{
-    await generate(chat);
+    await generate(chat,old&&(old.content||old.reasoning)?old:null);
   }finally{
     sending=false;
   }
@@ -1985,7 +2282,7 @@ async function regenerate(){
 function branchAt(index){
   if(streaming)return;
   const src=activeChat();if(!src||index<1||index>=src.messages.length)return;
-  const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),
+  const c={id:newId(),
     title:src.title+' (branch)',
     notebookId:src.notebookId||null, // a branch stays in the same notebook (uncovered -> flagged stale)
     docs:(src.docs||[]).map(d=>({...d})), // the branch keeps the conversation documents
@@ -2146,7 +2443,7 @@ function rangeLabel(pages,total){
   const s=cont?pages[0]+'\u2013'+pages[pages.length-1]:pages.slice(0,8).join(',')+(pages.length>8?'\u2026':'');
   return 'pages '+s+' of '+total;
 }
-async function extractPdf(att){
+async function extractPdf(att,maxImages=0){
   const lib=await loadPdfJs();
   const buf=await att.file.arrayBuffer();
   const doc=await lib.getDocument({data:buf,isEvalSupported:false,useSystemFonts:false}).promise;
@@ -2166,8 +2463,9 @@ async function extractPdf(att){
       return {kind:'text',text,total,pagesUsed:pages.length,note:total>pages.length?rangeLabel(pages,total):''};
     }
     // scanned / image-only PDF -> render the selected pages for a vision model
+    const shown=pages.slice(0,maxImages);
     const imgs=[];
-    for(const p of pages){
+    for(const p of shown){
       const page=await doc.getPage(p);
       const vp=page.getViewport({scale:1});
       const scale=Math.min(2,1500/Math.max(vp.width,vp.height)); // ~150\u2013200 DPI
@@ -2176,7 +2474,7 @@ async function extractPdf(att){
       await page.render({canvasContext:cv.getContext('2d'),viewport:v}).promise;
       imgs.push(cv.toDataURL('image/jpeg',0.85));
     }
-    return {kind:'images',images:imgs,total,pagesUsed:pages.length,note:'scanned PDF \u00b7 '+rangeLabel(pages,total)};
+    return {kind:'images',images:imgs,pages:shown,left:pages.length-shown.length,total,pagesUsed:shown.length};
   }finally{try{await doc.destroy()}catch{}}
 }
 
@@ -2184,15 +2482,19 @@ async function extractPdf(att){
 async function extractPdfAtt(att){
   att.status='reading';att.error='';renderPendingBar();
   try{
-    const r=await extractPdf(att);
+    const r=await extractPdf(att,ATT.maxPerMsg-pendingAtts.length+1);
+    if(!pendingAtts.includes(att))return; // removed while it was read
     if(r.kind==='text'){
       att.kind='text';att.text=r.text;att.note=r.note;att.pdfTotal=r.total;att.pagesUsed=r.pagesUsed;att.status='ready';
     }else{
       // scanned: replace the PDF chip with one image chip per rendered page
       const i=pendingAtts.indexOf(att);
-      if(i>=0)pendingAtts.splice(i,1);
-      for(let k=0;k<r.images.length&&pendingAtts.length<ATT.maxPerMsg;k++)
-        pendingAtts.splice(i+k,0,{id:newAttId(),kind:'image',name:att.name+' \u00b7 p'+(k+1),dataUrl:r.images[k],status:'ready',note:'scanned PDF \u2014 needs a vision model'});
+      att.pdfTotal=r.total;att.pagesUsed=r.pages.length;
+      const fit=ATT.maxPerMsg-pendingAtts.length+1;
+      pendingAtts.splice(i,1,...r.images.slice(0,fit).map((d,k)=>({id:newId(),kind:'image',scan:k?null:att,scanOf:att,
+        name:att.name+' \u00b7 p'+r.pages[k],dataUrl:d,status:'ready',note:'scanned PDF \u2014 needs a vision model'})));
+      if(r.left||r.total>r.pages.length)showError('\u201C'+att.name+'\u201D is a scanned PDF with '+r.total+' pages, attached '+rangeLabel(r.pages,r.total)+
+        ' (at most '+ATT.maxPerMsg+' attachments per message). Pick others with \u201Cpages\u2026\u201D on the first page.');
     }
   }catch(e){
     att.status='error';att.error=e.message;
@@ -2201,7 +2503,6 @@ async function extractPdfAtt(att){
   renderPendingBar();
 }
 
-function newAttId(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6)}
 async function addPending(files){
   for(const f of files){
     if(pendingAtts.length>=ATT.maxPerMsg){showError('At most '+ATT.maxPerMsg+' attachments per message.');break}
@@ -2211,7 +2512,7 @@ async function addPending(files){
     if(dup){showError('"'+f.name+'" is already attached.');continue}
     const img=isImageFile(f),pdf=isPdfFile(f),txt=isTextFile(f);
     if(!img&&!pdf&&!txt){showError('"'+f.name+'": unsupported type \u2014 attach text files, images or PDFs.');continue}
-    const att={id:newAttId(),kind:img?'image':pdf?'pdf':'text',name:f.name,file:f,status:'reading'};
+    const att={id:newId(),kind:img?'image':pdf?'pdf':'text',name:f.name,file:f,status:'reading'};
     pendingAtts.push(att);renderPendingBar();
     try{
       if(img){att.dataUrl=await downscaleImage(f);att.status='ready';renderPendingBar()}
@@ -2302,14 +2603,22 @@ function renderPendingBar(){
     }else{
       c.innerHTML=svg(ICONS.doc)+'<span class="an" title="'+esc(a.name)+'">'+esc(a.name)+'</span><span class="am">'+fmtSize((a.text||'').length)+(a.note?' \u00b7 '+esc(a.note):'')+'</span>'+budgetHint((a.text||'').length,left);
       left=Math.max(0,left-(a.text||'').length);
-      if(a.pdfTotal){
-        const pg=document.createElement('button');pg.title='Choose which pages to include (currently '+(a.pagesUsed||a.pdfTotal)+' of '+a.pdfTotal+')';
+    }
+    { // text PDFs, and the first page of a scanned one
+      const pdf=a.scan||a;
+      if(a.status==='ready'&&pdf.pdfTotal){
+        const pg=document.createElement('button');pg.title='Choose which pages to include (currently '+(pdf.pagesUsed||pdf.pdfTotal)+' of '+pdf.pdfTotal+')';
         pg.innerHTML='<span style="font-size:11px">pages\u2026</span>';
         pg.onclick=()=>{
-          const v=prompt('Include pages (e.g. 1-12 or 5,7-9 \u2014 max '+ATT.pdfHardCap+'):',a.range||(a.pdfTotal<=ATT.pdfMaxPages?'1-'+a.pdfTotal:'1-'+Math.min(a.pdfTotal,ATT.pdfMaxPages)));
+          const v=prompt('Include pages (e.g. 1-12 or 5,7-9 \u2014 max '+ATT.pdfHardCap+'):',pdf.range||(pdf.pdfTotal<=ATT.pdfMaxPages?'1-'+pdf.pdfTotal:'1-'+Math.min(pdf.pdfTotal,ATT.pdfMaxPages)));
           if(v===null)return;
-          if(!parseRange(v,a.pdfTotal)){showError('Invalid page range "'+v+'".');return}
-          a.range=v.trim();extractPdfAtt(a);
+          if(!parseRange(v,pdf.pdfTotal)){showError('Invalid page range "'+v+'".');return}
+          pdf.range=v.trim();
+          if(a.scan){ // its pages make room for the new choice
+            const at=pendingAtts.indexOf(a);
+            pendingAtts=pendingAtts.filter(y=>y.scanOf!==pdf);pendingAtts.splice(at,0,pdf);
+          }
+          extractPdfAtt(pdf);
         };
         c.appendChild(pg);
       }
@@ -2377,17 +2686,22 @@ async function fetchWithRetry(url,opts,maxRetries=3){
   }
 }
 
-async function generate(chat){
+/* `old`: the answer that is being regenerated. It stays stored until the new one is there. */
+async function generate(chat,old=null){
   const am={role:'assistant',content:'',reasoning:'',ts:Date.now()};
   chat.messages.push(am);
-  renderMessages();
   const sentCount=chat.messages.length-1; // messages actually sent (excl. the empty reply placeholder)
+  streaming=true;aborter=new AbortController();
+  let finished;
+  const job=streamJob={chat,am,old,attach:null,done:new Promise(res=>{finished=res})};
 
-  const last=$('#msgInner').lastElementChild;
-  const body=last.querySelector('.mbody');
-  const live={contentBox:body.querySelector('.bubble'),details:null,reasoningBox:null};
-  live.contentBox.classList.add('typing'); // bouncing dots until the first token arrives
-  {
+  const live={contentBox:null,details:null,reasoningBox:null};
+  // renderMessages() calls this whenever it draws the chat, e.g. after switching away and back
+  job.attach=el=>{
+    const body=el.querySelector('.mbody');
+    body.querySelector('.reasoning')?.remove();
+    live.contentBox=body.querySelector('.bubble');
+    live.contentBox.classList.add(am.content?'stream':'typing'); // bouncing dots until the first token arrives
     const det=document.createElement('details');det.className='reasoning streaming';
     const sum=document.createElement('summary');sum.textContent='Reasoning';
     const dots=document.createElement('span');dots.className='rdots';
@@ -2397,10 +2711,11 @@ async function generate(chat){
     det.addEventListener('toggle',()=>{if(det.open)det.classList.remove('streaming')});
     det.appendChild(sum);det.appendChild(rt);
     body.insertBefore(det,body.children[1]);
+    rt.textContent=am.reasoning;
     live.details=det;live.reasoningBox=rt;
-  }
-
-  streaming=true;setStreamingUI(true);aborter=new AbortController();
+  };
+  renderMessages();
+  setStreamingUI(true);
   // Re-render at most once per animation frame. Running md() over the whole
   // accumulated reply for every SSE chunk is O(n^2) and visibly janks on long
   // answers. Code-block copy bars are added by the final renderMessages() instead.
@@ -2437,6 +2752,7 @@ async function generate(chat){
         const data=line.slice(5).trim();
         if(data==='[DONE]')continue;
         let j;try{j=JSON.parse(data)}catch{continue}
+        if(j.error)throw new Error(typeof j.error==='string'?j.error:j.error.message||'the server reported an error');
         if(j.usage){ // real token counts, reported by the server in the final chunk
           chat.lastUsage={prompt:j.usage.prompt_tokens||0,completion:j.usage.completion_tokens||0};
           chat.lastUsageMsgCount=sentCount;
@@ -2458,22 +2774,26 @@ async function generate(chat){
         scrollBottom();
       }
     }
+    if(!am.content&&!am.reasoning)throw new Error('the model returned an empty answer.');
   }catch(e){
+    const drop=()=>{const i=chat.messages.indexOf(am);if(i>=0)chat.messages.splice(i,1,...(old?[old]:[]))};
     if(e.name==='AbortError'){
-      if(!am.content&&!am.reasoning)chat.messages.pop();
+      if(!am.content&&(old||!am.reasoning))drop();
+    }else if(old){
+      drop();
+      if(ready)showError('Could not regenerate the answer, so the previous one is kept: '+e.message);
     }else{
       // Keep the (empty or partial) reply in history as a red error bubble with
       // a retry button, instead of a dead-end global error bar.
       am.error=(am.content||am.reasoning)?'Stream interrupted: '+e.message:'Request failed: '+e.message;
     }
   }finally{
-    streaming=false;setStreamingUI(false);aborter=null;
+    streaming=false;setStreamingUI(false);aborter=null;streamJob=null;
     if(rafId)cancelAnimationFrame(rafId);
-    live.contentBox.classList.remove('typing','stream');
-    if(live.details){live.details.classList.remove('streaming');if(!am.reasoning)live.details.remove();else live.details.open=false;}
-    // only persist/render if this chat is still the active one — after logout or a chat
-    // switch, saving here would write this chat's data into the wrong mode's storage
-    if(activeChat()===chat){save();renderMessages()}
+    // also when another chat is open by now; after a logout or a deletion it's gone from the list
+    if(chats.includes(chat))save();
+    if(activeChat()===chat)renderMessages();else if(view==='chat')rerender();
+    finished();
     // Some backends (e.g. Unsloth Studio) only report context_length for the model
     // currently loaded in memory — after a request that model is loaded, so re-fetch
     // to pick up its limit (and any newly available models).
@@ -2678,29 +2998,17 @@ pane.addEventListener('drop',e=>{
 /* init */
 authForm.addEventListener('submit',e=>{e.preventDefault();doAuth()});
 $('#logoutBtn').onclick=()=>logout();
-window.addEventListener('beforeunload',()=>{
-  // only flush genuinely pending changes — an unconditional beacon on every page close
-  // bumps the server rev and can clobber what another device wrote in the meantime
-  if(serverMode&&dirty){
-    try{
-      const headers={'Content-Type':'application/json'};
-      if(csrfToken)headers['X-CSRF-Token']=csrfToken;
-      fetch('api/data',{method:'PUT',headers,body:JSON.stringify({settings,chats,notebooks,activeId}),keepalive:true}).catch(()=>{});
-    }catch{}
-  }
+window.addEventListener('beforeunload',e=>{
+  if(!serverMode||!ready)return;
+  const snap=snapshot();
+  if(sameState(snap,synced))return;
+  const body=saveBody(snap);
+  // browsers send at most 64 KB from a page that is closing, and nobody would see it fail
+  if(!needsLogin&&!retryWait&&!syncBusy&&!mergePaused()&&new Blob([body]).size<60000)
+    dataRequest({method:'PUT',headers:{'Content-Type':'application/json'},body,keepalive:true,signal:undefined}).catch(()=>{});
+  else{pushData();e.preventDefault();e.returnValue=''} // asks whether to leave
 });
-(async()=>{
-  await initAuth();
-  try{const o=JSON.parse(localStorage.getItem(LS.nbOpen));if(Array.isArray(o))nbOpenSet=new Set(o)}catch{}
-  bindValues();
-  if(!chats.length)newChat();
-  else if(!activeChat())activeId=chats[0].id;
-  // local mode without a server URL: nudge the user straight into settings — but only
-  // when there is no login screen in front of the app (the modal would otherwise sit
-  // behind the auth screen and stay open after signing in)
-  if(!serverMode&&!settings.baseUrl&&$('#authScreen').style.display==='none')openSettings();
-  renderChatList();renderMessages();fetchModels();
-})();
+initAuth();
 </script>
 </body>
 </html>
