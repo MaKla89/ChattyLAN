@@ -957,6 +957,27 @@ function notebookStale(nb){
   }
   return stale;
 }
+/* Which chats the next summary update has to read.
+   Returns the changed chats plus all priority chats (their conflict rule must keep holding)
+   when the existing summary can simply be updated, or null when it has to be rebuilt from
+   every chat: no usable summary, nothing or everything changed, another detail level, a
+   chat left the notebook (its content must go), or a priority changed. */
+function incrementalChats(nb,inner,det){
+  const covered=nb.covered||{};
+  if(!nb.summary||nb.summaryDetail!==det.label)return null;
+  if(Object.keys(covered).some(id=>!inner.some(c=>c.id===id)))return null;
+  if(inner.some(c=>c.id in covered?priorityChanged(nb,c):c.priority))return null;
+  const changed=inner.filter(c=>covered[c.id]!==c.messages.length);
+  if(!changed.length)return null;
+  const read=inner.filter(c=>c.priority||changed.includes(c));
+  return read.length<inner.length?read:null;
+}
+/* snapshot of the current summary for the version history, incl. what it covers, so a
+   restored version knows which chats changed since it was written */
+function summarySnapshot(nb){
+  return {summary:nb.summary,summaryAt:nb.summaryAt,summaryDetail:nb.summaryDetail||'standard',
+    covered:nb.covered||{},coveredPriority:nb.coveredPriority||[]};
+}
 function moveChatTo(chatId,nbId){
   const c=chats.find(x=>x.id===chatId);if(!c)return;
   if((c.notebookId||null)===(nbId||null))return;
@@ -1056,7 +1077,17 @@ const PROMPTS={
     'Write ONE coherent summary of what has been going on across these conversations: shared topics, '+
     'decisions made, current state, open questions. Merge overlapping content instead of repeating it per '+
     'conversation; '+PROMPTS.conflictRule(hasPriority)+'. Keep concrete facts, '+
-    'names and numbers. Maximum '+maxWords+' words. Answer in the language the chats are written in.'
+    'names and numbers. Maximum '+maxWords+' words. Answer in the language the chats are written in.',
+  summaryUpdateUser:(title,summary,blocks,maxWords,hasPriority)=>
+    'Update the summary of this notebook.\n\nNotebook title: '+title+
+    '\n\n--- current summary ---\n'+summary+'\n--- end of current summary ---\n\n'+blocks+
+    '\n\nThe conversations above are new or have changed since the current summary was written'+
+    (hasPriority?'; the ones marked [priority] by the user are always included and come last':'')+
+    '. Each shows the dates it took place. The other conversations of the notebook have not changed and are '+
+    'only represented by the current summary, so keep what it says about them. '+
+    'Write ONE coherent, complete summary that works the conversations above into the current one: '+
+    PROMPTS.conflictRule(hasPriority)+'. Drop only what they make outdated. Keep concrete facts, names, '+
+    'numbers and dates. Maximum '+maxWords+' words. Answer in the language the chats are written in.'
 };
 function nbDetail(nb){return NB_DETAIL[nb&&nb.detail]||NB_DETAIL.standard}
 /* pass 1 must fit inside the model's own window — keep 40% free for the digest output
@@ -1198,10 +1229,14 @@ async function generateNotebookSummary(nb){
   if(summaryBusy)return;
   if(!normalizeBase(settings.baseUrl)){showError('Enter a server URL first.');return}
   if(!settings.model){showError('Pick a model first.');return}
-  const inner=notebookChats(nb.id);
-  if(!inner.length){showError('This notebook has no chats yet.');return}
+  const all=notebookChats(nb.id);
+  if(!all.length){showError('This notebook has no chats yet.');return}
   const det=nbDetail(nb);
   const srcCap=nbSourceCap(det);
+  // counts as of now: a message written while this runs must still show up as a change
+  const counts=Object.fromEntries(all.map(c=>[c.id,c.messages.length]));
+  const incremental=incrementalChats(nb,all,det);
+  const inner=incremental||all; // the chats this run reads
   summaryBusy=true;summaryBusyNbId=nb.id;summaryStream='';summaryStatus='';summaryLiveEl=null;
   renderMessages(); // overview shows the progress line and receives the live card
   const abort=new AbortController();
@@ -1257,24 +1292,22 @@ async function generateNotebookSummary(nb){
         return (x.t?x.t.from:0)-(y.t?y.t.from:0);
       });
     const hasPriority=dated.some(x=>x.p);
-    const user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words,hasPriority);
+    const material=dated.map(x=>x.b).join('\n\n');
+    const user=incremental
+      ?PROMPTS.summaryUpdateUser(nb.title,nb.summary,material,det.words,hasPriority)
+      :PROMPTS.summaryUser(nb.title,material,det.words,hasPriority);
     summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
     // Save the current summary to history before replacing it
     if(nb.summary){
       nb.summaryHistory=nb.summaryHistory||[];
-      nb.summaryHistory.unshift({
-        summary:nb.summary,
-        summaryAt:nb.summaryAt,
-        summaryDetail:nb.summaryDetail||'standard'
-      });
+      nb.summaryHistory.unshift(summarySnapshot(nb));
       // Keep at most 10 versions
       if(nb.summaryHistory.length>10)nb.summaryHistory=nb.summaryHistory.slice(0,10);
     }
     nb.summary=summaryStream.trim().slice(0,Math.min(NB_SUMMARY_CAP,det.cap));
     nb.summaryDetail=det.label;
     nb.summaryAt=Date.now();
-    nb.covered={};
-    for(const c of inner)nb.covered[c.id]=c.messages.length;
+    nb.covered=counts;
     nb.coveredPriority=used.filter(x=>x.p).map(x=>x.id);
     clearError();
   }catch(e){
@@ -1724,7 +1757,7 @@ function renderNotebookOverview(){
   }else{
     upd.innerHTML=svg(ICONS.refresh)+'<span>'+(nb.summary?'Update summary':'Generate summary')+'</span>';
     upd.disabled=!inner_.length;
-    upd.title=inner_.length?'One model call: rebuilds the summary from all chats in this notebook':'Add a chat to this notebook first';
+    upd.title=inner_.length?'Reads only the chats that changed when possible. Click again when nothing changed to rebuild from all chats':'Add a chat to this notebook first';
     upd.onclick=()=>generateNotebookSummary(nb);
   }
   actions.appendChild(upd);
@@ -1815,8 +1848,9 @@ function renderNotebookOverview(){
         if(!confirm('Restore this summary version? The current summary will be saved to history first.'))return;
         // Save current to history before restoring
         nb.summaryHistory=nb.summaryHistory||[];
-        if(nb.summary)nb.summaryHistory.unshift({summary:nb.summary,summaryAt:nb.summaryAt,summaryDetail:nb.summaryDetail||'standard'});
+        if(nb.summary)nb.summaryHistory.unshift(summarySnapshot(nb));
         nb.summary=v.summary;nb.summaryAt=v.summaryAt;nb.summaryDetail=v.summaryDetail;
+        nb.covered=v.covered||{};nb.coveredPriority=v.coveredPriority||[]; // older versions: unknown -> next update rebuilds
         // Remove the restored version from history
         nb.summaryHistory=nb.summaryHistory.filter((_,i)=>i!==idx+(nb.summary?1:0));
         save();renderChatList();renderMessages();
