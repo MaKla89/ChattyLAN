@@ -478,6 +478,13 @@ function save(){
     saveTimer=setTimeout(pushData,600);
   }else lsSave();
 }
+/* mutate(fn, ...renders) — run a state mutation, then save and re-render.
+   Usage: mutate(()=>{ chats.push(c) }, renderChatList, renderMessages) */
+function mutate(fn,...renders){
+  fn();
+  save();
+  for(const r of renders)if(typeof r==='function')r();
+}
 async function pushData(){
   try{
     const headers={'Content-Type':'application/json'};
@@ -879,7 +886,7 @@ function activeChat(){return chats.find(c=>c.id===activeId)||null}
 function newChat(nbId){
   const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'New chat',messages:[],createdAt:Date.now(),
     notebookId:typeof nbId==='string'?nbId:null};
-  chats.unshift(c);activeId=c.id;view='chat';save();renderChatList();renderMessages();
+  mutate(()=>{chats.unshift(c);activeId=c.id;view='chat'},renderChatList,renderMessages);
   return c;
 }
 /* Sidebar date grouping: chats carry createdAt; older ones fall back to the
@@ -901,10 +908,11 @@ function groupLabel(ts){
 function deleteChat(id){
   const c=chats.find(x=>x.id===id);
   if(c&&!confirm('Delete chat \u201C'+c.title+'\u201D? This cannot be undone.'))return;
-  chats=chats.filter(x=>x.id!==id);
-  if(activeId===id)activeId=chats[0]?chats[0].id:null;
+  mutate(()=>{
+    chats=chats.filter(x=>x.id!==id);
+    if(activeId===id)activeId=chats[0]?chats[0].id:null;
+  },renderChatList,renderMessages);
   if(!chats.length){if(view==='chat'){newChat();return}}
-  save();renderChatList();renderMessages();
 }
 /* ---------- notebooks ----------
    A notebook is a named group of chats. Its "summary" is one text block (a short
@@ -920,9 +928,10 @@ function nbTime(n){
 function newNotebook(){
   const n={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'New notebook',
     createdAt:Date.now(),summary:'',summaryAt:0,covered:{},summaryHistory:[]};
-  notebooks.push(n);nbOpenSet.add(n.id);
-  activeNotebookId=n.id;view='notebook';activeId=null;
-  save();renderChatList();renderMessages();
+  mutate(()=>{
+    notebooks.push(n);nbOpenSet.add(n.id);
+    activeNotebookId=n.id;view='notebook';activeId=null;
+  },renderChatList,renderMessages);
   return n;
 }
 function deleteNotebook(id){
