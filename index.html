@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <!-- No external resources are loaded; network access is fetch() to the user-configured server, plus same-origin /api/* calls when served by server.js. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; worker-src 'self' blob:; style-src 'unsafe-inline'; font-src 'self' file:; connect-src 'self' http: https:; img-src blob: data:; form-action 'self'"/>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0c0e'/%3E%3Cpath d='M18 14H46A8 8 0 0 1 54 22V36A8 8 0 0 1 46 44H26L16 52V44H18A8 8 0 0 1 10 36V22A8 8 0 0 1 18 14Z' fill='none' stroke='%2364f7e6' stroke-width='4.5' stroke-linejoin='round'/%3E%3Ccircle cx='22' cy='29' r='3' fill='%2364f7e6'/%3E%3Ccircle cx='32' cy='29' r='3' fill='%2364f7e6'/%3E%3Ccircle cx='42' cy='29' r='3' fill='%2364f7e6'/%3E%3C/svg%3E"/>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0c0e'/%3E%3Cpath d='M18 14H46A8 8 0 0 1 54 22V36A8 8 0 0 1 46 44H26L16 52V44H18A8 8 0 0 1 10 36V22A8 8 0 0 1 18 14Z' fill='none' stroke='%23ff7a3d' stroke-width='4.5' stroke-linejoin='round'/%3E%3Ccircle cx='22' cy='29' r='3' fill='%23ff7a3d'/%3E%3Ccircle cx='32' cy='29' r='3' fill='%23ff7a3d'/%3E%3Ccircle cx='42' cy='29' r='3' fill='%23ff7a3d'/%3E%3C/svg%3E"/>
 <title>ChattyLAN</title>
 <style>
 /* Geist ships in vendor/. A lone index.html falls back to the system font. */
@@ -15,7 +15,7 @@
    has to be a dark shade, because links and icons need 4.5:1 on white. */
 :root{
   color-scheme:dark;
-  --accent:#64f7e6;
+  --accent:#ff7a3d;
   --bg:#0a0c0e; --surface:#13171b; --border:#262d34; --edge:#6a7682;
   --text:#eceff1; --muted:#a9b2ba;
   --err:#ff5c86; --ok:#3ddc84;
@@ -27,7 +27,7 @@
 @media(prefers-color-scheme:light){
   :root{
     color-scheme:light;
-    --accent:#0b7367;
+    --accent:#b23c12;
     --bg:#ffffff; --surface:#f2f3f4; --border:#d9dde0; --edge:#7d8890;
     --text:#14181b; --muted:#56616a;
     --err:#c4184c; --ok:#17804a;
