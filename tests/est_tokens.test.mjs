@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractFunction } from './helpers.js';
+import { extractFunction } from './helpers.mjs';
 
 const estTokens = extractFunction('estTokens');
 
