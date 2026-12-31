@@ -139,6 +139,49 @@ if(process.env.INITIAL_USER){
   }
 }
 
+/* ---------- audit logging ---------- */
+const AUDIT_FILE=path.join(DATA_DIR,'audit.log');
+function audit(event,details={}){
+  const entry=JSON.stringify({ts:new Date().toISOString(),event,...details})+'\n';
+  try{fs.appendFileSync(AUDIT_FILE,entry,{mode:0o600})}catch{}
+  console.log('[audit]',entry.trim());
+}
+
+/* ---------- rate limiting (per IP, per endpoint class) ---------- */
+const rateLimits=new Map(); // ip -> {path -> {count, resetAt}}
+const RATE_LIMITS={
+  auth:{window:60e3,max:10},   // login/register: 10 per minute
+  api:{window:60e3,max:120},   // general API: 120 per minute
+  data:{window:60e3,max:60},   // data sync: 60 per minute
+};
+function rateLimitKey(path){
+  if(path==='/api/login'||path==='/api/register')return'auth';
+  if(path==='/api/data')return'data';
+  return'api';
+}
+function checkRateLimit(ip,path){
+  const cls=rateLimitKey(path);
+  const limit=RATE_LIMITS[cls];
+  const now=Date.now();
+  let entry=rateLimits.get(ip);
+  if(!entry){entry={};rateLimits.set(ip,entry)}
+  let bucket=entry[cls];
+  if(!bucket||bucket.resetAt<now){bucket={count:0,resetAt:now+limit.window};entry[cls]=bucket}
+  bucket.count++;
+  if(bucket.count>limit.max){
+    return{limited:true,retryAfter:Math.ceil((bucket.resetAt-now)/1000)};
+  }
+  return{limited:false};
+}
+// cleanup idle rate limit entries
+setInterval(()=>{
+  const now=Date.now();
+  for(const [ip,entry] of rateLimits){
+    for(const cls of Object.keys(entry))if(entry[cls].resetAt<now)delete entry[cls];
+    if(!Object.keys(entry).length)rateLimits.delete(ip);
+  }
+},60e3).unref();
+
 /* ---------- login throttle (per IP) ---------- */
 const fails=new Map(); // ip -> {n, until, t}
 function throttled(ip){
@@ -201,10 +244,16 @@ function isSecure(req){return process.env.FORCE_SECURE==='1'||req.headers['x-for
 function sessionCookie(token,secure){
   return COOKIE+'='+token+'; Path=/; HttpOnly; SameSite=Lax'+(secure?'; Secure':'')+'; Max-Age='+Math.floor(SESSION_MS/1000);
 }
-function currentUser(req,res){
+function getSession(req){
   const t=parseCookies(req)[COOKIE];
   if(!t||!sessions[t])return null;
   if(sessions[t].exp<Date.now()){delete sessions[t];saveSessions();return null}
+  return sessions[t];
+}
+function currentUser(req,res){
+  const s=getSession(req);
+  if(!s)return null;
+  const t=parseCookies(req)[COOKIE];
   // sliding: extend the session and re-issue the cookie so the browser's
   // Max-Age slides with it (otherwise the client would drop out after one
   // fixed SESSION_DAYS window even while actively used). The in-memory exp
@@ -212,19 +261,28 @@ function currentUser(req,res){
   // polling every few seconds, writing sessions.json per request is pure
   // flash wear on a NAS and a race between concurrent requests.
   const now=Date.now();
-  sessions[t].exp=now+SESSION_MS;
-  if(!sessions[t].savedAt||now-sessions[t].savedAt>60e3){
-    sessions[t].savedAt=now;
+  s.exp=now+SESSION_MS;
+  if(!s.savedAt||now-s.savedAt>60e3){
+    s.savedAt=now;
     saveSessions();
   }
   res.setHeader('Set-Cookie',sessionCookie(t,isSecure(req)));
-  return sessions[t].user;
+  return s.user;
 }
 function newSession(res,req,key){
   const token=crypto.randomBytes(32).toString('hex');
-  sessions[token]={user:key,exp:Date.now()+SESSION_MS,savedAt:Date.now()};
+  const csrf=crypto.randomBytes(32).toString('hex');
+  sessions[token]={user:key,exp:Date.now()+SESSION_MS,savedAt:Date.now(),csrf};
   saveSessions();
   res.setHeader('Set-Cookie',sessionCookie(token,isSecure(req)));
+}
+/* Verify CSRF token for state-changing requests.
+   Compares X-CSRF-Token header with the session's token. */
+function verifyCsrf(req,session){
+  if(!session)return false;
+  const header=req.headers['x-csrf-token'];
+  if(!header||!session.csrf)return false;
+  return crypto.timingSafeEqual(Buffer.from(header),Buffer.from(session.csrf));
 }
 
 /* ---------- static HTML (cached; re-read when index.html changes on disk) ---------- */
@@ -253,6 +311,15 @@ const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   const ip=req.socket.remoteAddress||'?';
   try{
+    // Rate limiting for all API endpoints
+    if(url.pathname.startsWith('/api/')){
+      const rl=checkRateLimit(ip,url.pathname);
+      if(rl.limited){
+        audit('rate_limit_exceeded',{ip,path:url.pathname});
+        return json(res,429,{error:'Rate limit exceeded. Try again later.'},{ 'Retry-After':String(rl.retryAfter)});
+      }
+    }
+
     if(url.pathname==='/api/status'){
       return json(res,200,{canRegister:regOpen(),maxUsers:MAX_USERS});
     }
@@ -269,6 +336,7 @@ const server=http.createServer(async(req,res)=>{
       users[key]={name:u,salt,hash:hashPassword(p,salt),lastLogin:new Date().toISOString()};
       saveUsers();
       newSession(res,req,key);
+      audit('user_registered',{ip,user:u});
       return json(res,200,{user:u,admin:false});
     }
 
@@ -279,18 +347,25 @@ const server=http.createServer(async(req,res)=>{
       const rec=users[u];
       if(!rec||typeof p!=='string'||!verifyPassword(p,rec)){
         noteFail(ip);
+        audit('login_failed',{ip,user:u});
         return json(res,401,{error:'Invalid username or password.'});
       }
       fails.delete(ip);
       rec.lastLogin=new Date().toISOString();
       saveUsers();
       newSession(res,req,u);
+      audit('login_success',{ip,user:rec.name});
       return json(res,200,{user:rec.name,admin:!!rec.admin});
     }
 
     if(url.pathname==='/api/logout'&&req.method==='POST'){
+      const s=getSession(req);
+      if(s&&!verifyCsrf(req,s)){
+        audit('csrf_failed',{ip,path:url.pathname});
+        return json(res,403,{error:'Invalid or missing CSRF token.'});
+      }
       const t=parseCookies(req)[COOKIE];
-      if(t&&sessions[t]){delete sessions[t];saveSessions()}
+      if(t&&sessions[t]){delete sessions[t];saveSessions();audit('logout',{ip,user:s.user})}
       res.setHeader('Set-Cookie',COOKIE+'=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
       return json(res,200,{ok:true});
     }
@@ -298,19 +373,29 @@ const server=http.createServer(async(req,res)=>{
     if(url.pathname==='/api/me'){
       const u=currentUser(req,res);
       if(!u)return json(res,401,{error:'not logged in'});
-      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin)});
+      const s=getSession(req);
+      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s?.csrf||null});
     }
 
     if(url.pathname==='/api/users'){
       const u=currentUser(req,res);
       if(!u)return json(res,401,{error:'not logged in'});
       if(!(users[u]&&users[u].admin))return json(res,403,{error:'forbidden'});
+      audit('admin_users_listed',{ip,user:u});
       return json(res,200,{users:Object.values(users).map(r=>({name:r.name,lastLogin:r.lastLogin||null}))});
     }
 
     if(url.pathname==='/api/data'&&(req.method==='GET'||req.method==='PUT'||req.method==='POST')){
       const u=currentUser(req,res);
       if(!u)return json(res,401,{error:'not logged in'});
+      // CSRF protection for state-changing requests
+      if(req.method!=='GET'){
+        const s=getSession(req);
+        if(!verifyCsrf(req,s)){
+          audit('csrf_failed',{ip,user:u,path:url.pathname});
+          return json(res,403,{error:'Invalid or missing CSRF token.'});
+        }
+      }
       const file=path.join(USER_DATA_DIR,u+'.json'); // u is validated -> no path traversal
       if(req.method==='GET'){
         let data;try{data=loadUserData(file)}catch(e){return json(res,500,{error:e.message})}
