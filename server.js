@@ -374,7 +374,10 @@ const server=http.createServer(async(req,res)=>{
       const u=currentUser(req,res);
       if(!u)return json(res,401,{error:'not logged in'});
       const s=getSession(req);
-      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s?.csrf||null});
+      // sessions created before CSRF tokens existed have none; without one every save
+      // and the logout would be refused until the session expired
+      if(!s.csrf){s.csrf=crypto.randomBytes(32).toString('hex');saveSessions()}
+      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s.csrf});
     }
 
     if(url.pathname==='/api/users'){
