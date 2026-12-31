@@ -3,6 +3,17 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## Unreleased
+
+- **Long PDFs added with the book icon are used in full**, not just their first 12 pages.
+  Conversation documents may now fill the model's context, except for room for the conversation
+  and the answer. If the server doesn't report the context length, the limit stays at about
+  30k tokens
+- When a document doesn't fit, its chip says up to which page it is sent, and *pages…* chooses
+  other pages
+- Sending waits until a conversation document has been read
+- PDFs added before this update still contain only their first pages. Remove and add them again
+
 ## v1.8.0 — New look and safe saving
 
 Accounts, sessions, chats and settings carry over, and nothing has to be changed when updating.

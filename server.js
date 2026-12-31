@@ -334,7 +334,8 @@ function cleanChat(c){
       kind:'text',
       name:String(d&&d.name||'').slice(0,200),
       text:d&&typeof d.text==='string'?d.text.slice(0,MAX_TEXT):'',
-      note:String(d&&d.note||'').slice(0,200)
+      note:String(d&&d.note||'').slice(0,200),
+      ...(typeof d?.range==='string'&&d.range?{range:d.range.slice(0,200)}:{}) // chosen pages of a PDF
     })).filter(d=>d.text):[],
   };
 }
