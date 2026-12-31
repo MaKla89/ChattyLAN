@@ -60,7 +60,7 @@ header input{background:var(--bg);border:1px solid var(--edge);color:var(--text)
 .modelOpt.dim{color:var(--muted);cursor:default}
 .effortWrap{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
 .effortWrap[hidden]{display:none}
-#effort{background:var(--bg);border:1px solid var(--edge);color:var(--text);border-radius:6px;min-height:40px;padding:0 8px;font-size:14px;cursor:pointer}
+#effort{background:var(--bg);border:1px solid var(--edge);color:var(--text);border-radius:6px;min-height:40px;max-width:200px;padding:0 8px;font-size:14px;text-overflow:ellipsis;cursor:pointer}
 #settingsBtn{background:none;border:none;color:var(--muted);border-radius:6px;width:40px;height:40px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 #settingsBtn svg,#navToggle svg{width:19px;height:19px}
 #settingsBtn:hover{color:var(--text);background:var(--surface)}
@@ -292,7 +292,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   header::after{content:"";order:4;flex:0 0 100%;margin-top:-6px} /* line break; the margin takes back its gap */
   .modelWrap{order:5;flex:1 1 0;min-width:0}
   .effortWrap{order:5}
-  #effort{font-size:16px} /* as #input */
+  #effort{font-size:16px;max-width:150px} /* as #input */
   #model{width:100%}
   .modelDrop{max-width:calc(100vw - 24px)}
   #rightSide{gap:6px;min-width:0}
@@ -1062,8 +1062,8 @@ async function fetchModels(){
     const j=await res.json();
     models=(j.data||[]).map(m=>({id:m.id,ctx:modelCtx(m)}));
     for(const m of models)if(m.ctx)ctxSeen.set(ctxKey(m.id),m.ctx);
-    const raw=(j.data||[])[0]||{};
-    serverHint=raw.owned_by==='llamacpp'?'llama':typeof raw.loaded==='boolean'?'unsloth':'';
+    serverHint=serverFromList(j.data||[]);
+    for(const m of j.data||[]){const said=effortFromList(m);if(said)effortSeen.set(ctxKey(m.id),said)}
     probeEffort();
     setStatus('ok',models.length+' model'+(models.length===1?'':'s'));
   }catch(e){setStatus('err',e.message)}
@@ -1083,7 +1083,7 @@ function setStatus(cls,text){
    levels a model has comes from the server when it says so, else from the model's documentation,
    else a common set is offered. A stored level that the current model lacks is not sent. */
 const EFFORT_LABELS={off:'Off',on:'On',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max',ultra:'Ultra'};
-const EFFORT_COMMON=['off','low','medium','high'];
+const EFFORT_COMMON=['off','low','medium','high','xhigh'];
 /* From the model cards, December 2026. No 'off' where the card doesn't document one. */
 const EFFORT_DOCS=[
   [/qwen[-_ ]?3[._]8(?!\d|b)/i,['off','low','medium','xhigh']],
@@ -1094,14 +1094,33 @@ const EFFORT_DOCS=[
   [/gpt[-_ ]?oss/i,['low','medium','high']]
 ];
 function effortDocs(model){const d=EFFORT_DOCS.find(([re])=>re.test(model||''));return d?d[1]:null}
+const effortName=v=>[false,'none','off','no_think'].includes(v)?'off':v===true?'on':v;
 /* Level names as servers report them -> ours, lowest first. 'on' only matters without levels. */
 function effortList(values){
-  const names=values.map(v=>v===false||v==='none'||v==='off'?'off':v===true?'on':v).filter(v=>typeof v==='string'&&/^[a-z]{1,16}$/.test(v));
+  const names=values.map(effortName).filter(v=>typeof v==='string'&&/^[a-z]{1,16}$/.test(v));
   const order=Object.keys(EFFORT_LABELS),rank=v=>order.includes(v)?order.indexOf(v):order.length;
   const list=[...new Set(names)].sort((a,b)=>rank(a)-rank(b));
   return list.some(v=>v!=='on'&&v!=='off')?list.filter(v=>v!=='on'):list;
 }
-/* What each kind of server reports about one model: {levels}, or null when it doesn't say. */
+/* What each kind of server reports about one model: {levels, def}, or null when it doesn't say.
+   Basalt, Strata and Unsloth Studio do so in /v1/models, the others need a question of their own. */
+function effortFromList(m){
+  const b=m.reasoning,c=m.capabilities;
+  if(b&&Array.isArray(b.supported_efforts))return{levels:effortList(b.supported_efforts),def:effortName(b.default_effort)};
+  if(Array.isArray(m.reasoning_efforts))return{levels:effortList(m.reasoning_efforts)}; // Strata
+  if(!c||typeof c.reasoning!=='boolean')return null;
+  if(!c.reasoning)return{levels:[]};
+  const some=c.reasoning_style!=='enable_thinking'&&c.reasoning_effort_levels||[];
+  // the switch is separate from the levels, except in the style that has only levels
+  const off=c.reasoning_style!=='reasoning_effort'&&!c.reasoning_always_on;
+  return{levels:effortList([...(some.length?some:['on']),...(off?['off']:[])]),def:effortName(c.reasoning_effort_default)};
+}
+function serverFromList(list){
+  const owner=o=>list.some(m=>m.owned_by===o);
+  return owner('llamacpp')?'llama':owner('organization_owner')?'lmstudio':owner('strata')?'strata':
+    list.some(m=>m.reasoning&&m.reasoning.supported_efforts)?'basalt':
+    list.some(m=>typeof m.loaded==='boolean'||m.capabilities&&typeof m.capabilities.reasoning==='boolean')?'unsloth':'';
+}
 function effortFromLlama(props,docs){
   const caps=props.chat_template_caps||{},tpl=String(props.chat_template||'');
   const has=caps.reasoning_effort_levels,no=caps.reasoning_effort_rejected||[];
@@ -1117,21 +1136,13 @@ function effortFromLlama(props,docs){
 }
 function effortFromLmStudio(j,model){
   const id=model.toLowerCase(),is=x=>String(x||'').toLowerCase()===id;
-  const m=j.models.find(m=>is(m.key)||(m.loaded_instances||[]).some(i=>is(i.id)));
+  const m=j.models.find(m=>is(m.key)||(m.variants||[]).some(is)||(m.loaded_instances||[]).some(i=>is(i.id)));
   const c=m&&m.capabilities&&m.capabilities.reasoning;
-  return c&&Array.isArray(c.allowed_options)?{levels:effortList(c.allowed_options),def:c.default}:null;
+  return c&&Array.isArray(c.allowed_options)?{levels:effortList(c.allowed_options),def:effortName(c.default)}:null;
 }
 function effortFromOllama(j){
-  if(j.thinking&&Array.isArray(j.thinking.values))return{levels:effortList(j.thinking.values)};
+  if(j.thinking&&Array.isArray(j.thinking.values))return{levels:effortList(j.thinking.values),def:effortName(j.thinking.default)};
   return Array.isArray(j.capabilities)&&!j.capabilities.includes('thinking')?{levels:[]}:null;
-}
-function effortFromUnsloth(j,model){
-  if(![j.active_model,j.model_identifier,...(j.serving||[])].includes(model))return null; // another model is loaded
-  if(!j.supports_reasoning||j.reasoning_always_on)return{levels:[]};
-  if(j.reasoning_style==='enable_thinking')return{levels:['off','on']};
-  const levels=j.reasoning_effort_levels||[];
-  if(!levels.length)return null;
-  return{levels:effortList(j.reasoning_style==='enable_thinking_effort'?['off',...levels]:levels)};
 }
 /* The request fields for a level. kind: the server, if known; docs: the model is documented */
 function effortParams(level,kind,def,docs){
@@ -1142,10 +1153,11 @@ function effortParams(level,kind,def,docs){
   if(kind==='unsloth')return level==='on'?{enable_thinking:true}:{...effort,...(toggle?{enable_thinking:false}:{})};
   // these two take a level for "on" and turn it into on; LM Studio logs a warning, so only if needed
   if(kind==='lmstudio')return level==='on'&&def==='on'?{}:effort;
-  if(kind==='ollama')return effort;
+  if(['ollama','basalt','strata'].includes(kind))return effort;
   return toggle&&docs?{...effort,chat_template_kwargs:{enable_thinking:think}}:effort; // e.g. vLLM
 }
 const effortSeen=new Map();   // server + model -> {levels, def}
+const effortRefused=new Set(); // server + model + level, until the page is reloaded
 const serverKinds=new Map();  // server + key -> 'llama' | ... | null (none of these)
 const effortBusy=new Set();
 let serverHint='';
@@ -1165,14 +1177,17 @@ const EFFORT_PROBES={
     const j=await get(root+'/api/show',{method:'POST',body:JSON.stringify({model})});
     return j&&(j.details||j.capabilities)?effortFromOllama(j):undefined;
   },
-  async unsloth(get,root,base,model){
-    const j=await get(base+'/status?model='+encodeURIComponent(model));
-    return j&&'supports_reasoning' in j?effortFromUnsloth(j,model):undefined;
-  }
+  async strata(get,root){ // some versions name them here instead, and only for some models
+    const j=await get(root+'/props');
+    return j&&Array.isArray(j.reasoning_efforts)?{levels:effortList(j.reasoning_efforts)}:null;
+  },
+  async basalt(){return null}, // these two say it in /v1/models, or not at all
+  async unsloth(){return null}
 };
 const kindKey=()=>normalizeBase(settings.baseUrl)+'\n'+settings.apiKey;
 async function probeEffort(){
   const base=normalizeBase(settings.baseUrl),model=settings.model,key=ctxKey(model),kk=kindKey();
+  if(serverHint)serverKinds.set(kk,serverHint);
   if(!base||!model||!models.length||effortSeen.has(key)||effortBusy.has(key)||serverKinds.get(kk)===null)return;
   effortBusy.add(key);
   const headers=authHeaders();
@@ -1184,7 +1199,7 @@ async function probeEffort(){
     }catch{return null}
   };
   const known=serverKinds.get(kk);
-  const kinds=known?[known]:[...new Set([serverHint,...Object.keys(EFFORT_PROBES)])].filter(Boolean);
+  const kinds=known||serverHint?[known||serverHint]:['llama','lmstudio','ollama'];
   let kind=known||null;
   for(const k of kinds){
     const info=await EFFORT_PROBES[k](get,base.replace(/\/v\d+$/,''),base,model);
@@ -1199,24 +1214,31 @@ async function probeEffort(){
 }
 function effortOptions(){
   const seen=effortSeen.get(ctxKey(settings.model));
-  return seen?seen.levels:effortDocs(settings.model)||EFFORT_COMMON;
+  const levels=seen?seen.levels:effortDocs(settings.model)||EFFORT_COMMON;
+  return levels.length>1?levels.filter(v=>!effortRefused.has(ctxKey(settings.model)+'\n'+v)):[]; // one is no choice
 }
 /* the level that applies to a chat with the current model */
 function chatEffort(chat){return chat&&chat.effort&&effortOptions().includes(chat.effort)?chat.effort:''}
 function effortFields(chat){
   return effortParams(chatEffort(chat),serverKinds.get(kindKey()),effortSeen.get(ctxKey(settings.model))?.def,!!effortDocs(settings.model));
 }
+const aboutEffort=msg=>/reasoning|thinking|effort|chat_template_kwargs/i.test(msg);
 function effortHint(msg,level){
-  return level&&/reasoning|thinking|effort|chat_template_kwargs/i.test(msg)
+  return level&&aboutEffort(msg)
     ?'The model or server refused the reasoning level \u201C'+(EFFORT_LABELS[level]||level)+'\u201D. Choose another one next to the model, or Default, and retry. ('+msg+')':msg;
 }
 function updateEffort(){
-  const sel=$('#effort'),levels=effortOptions();
+  const sel=$('#effort'),levels=effortOptions(),name=v=>EFFORT_LABELS[v]||v;
+  const def=effortSeen.get(ctxKey(settings.model))?.def,chosen=activeChat()?.effort||'';
+  const options=[['',def&&EFFORT_LABELS[def]?'Default ('+name(def)+')':'Default'],...levels.map(v=>[v,name(v)])];
+  // a stored level stays visible with a model that lacks it, although it isn't sent
+  const missing=chosen&&!levels.includes(chosen);
+  if(missing)options.push([chosen,name(chosen)+' (not available)']);
   $('#effortWrap').hidden=view==='notebook'||!settings.model||!levels.length;
-  const want=['',...levels];
-  if([...sel.options].map(o=>o.value).join()!==want.join())
-    sel.replaceChildren(...want.map(v=>new Option(v?EFFORT_LABELS[v]||v:'Default',v)));
-  sel.value=chatEffort(activeChat());
+  if([...sel.options].map(o=>o.value+o.text).join()!==options.map(o=>o.join('')).join())
+    sel.replaceChildren(...options.map(([v,text])=>new Option(text,v)));
+  if(missing)sel.lastChild.disabled=true;
+  sel.value=chosen;
 }
 
 /* ---------- minimal markdown (offline, no deps) ---------- */
@@ -3049,15 +3071,24 @@ async function generate(chat,old=null){
       scrollBottom();
     });
   };
-  const effort=chatEffort(chat);
+  let effort=chatEffort(chat);
   try{
-    const res=await fetchWithRetry(normalizeBase(settings.baseUrl)+'/chat/completions',{
+    const model=settings.model,refusedKey=ctxKey(model)+'\n'+effort;
+    const ask=extra=>fetchWithRetry(normalizeBase(settings.baseUrl)+'/chat/completions',{
       method:'POST',signal:aborter.signal,headers:authHeaders(),
-      body:JSON.stringify({model:settings.model,messages:buildMessages(chat),stream:true,stream_options:{include_usage:true},...effortFields(chat)})
+      body:JSON.stringify({model,messages:buildMessages(chat),stream:true,stream_options:{include_usage:true},...extra})
     });
+    let res=await ask(effortFields(chat));
     if(!res.ok){
       let d='';try{d=(await res.text()).slice(0,300)}catch{}
-      throw new Error('HTTP '+res.status+(d?' \u2014 '+d:''));
+      if(effort&&(res.status===400||res.status===422)&&aboutEffort(d)){ // answer without the level rather than not at all
+        res=await ask({});
+        if(res.ok){
+          effortRefused.add(refusedKey);updateEffort();
+          showError('The server refused the reasoning level \u201C'+(EFFORT_LABELS[effort]||effort)+'\u201D for this model, so the answer uses the default. Choose another level next to the model.');
+        }else{effort='';d='';try{d=(await res.text()).slice(0,300)}catch{}} // it wasn't the level
+      }
+      if(!res.ok)throw new Error('HTTP '+res.status+(d?' \u2014 '+d:''));
     }
     const reader=res.body.getReader();
     const dec=new TextDecoder();

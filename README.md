@@ -239,8 +239,10 @@ same machine.
 
 ### Reasoning levels
 
-ChattyLAN asks the server which levels the model has (llama.cpp, LM Studio, Ollama and Unsloth
-Studio can report them). If the server doesn't say, it goes by the model's name:
+ChattyLAN asks the server which levels the model has. Basalt, Strata, Unsloth Studio, LM Studio (0.4.8
+or newer), llama.cpp and Ollama can say it, some of them only for some models or in newer versions. If
+the server also names the model's default, the selector shows it. If the server doesn't say anything,
+ChattyLAN goes by the model's name:
 
 | Model | Choices besides *Default* | The model's own default |
 |---|---|---|
@@ -250,12 +252,14 @@ Studio can report them). If the server doesn't say, it goes by the model's name:
 | Mistral 5 Nano | Low, High, Max | High |
 | Muse Glimmer 1.5 | Low, Medium, High, Extra high | Extra high |
 | gpt-oss | Low, Medium, High | Medium |
-| any other | Off, Low, Medium, High | |
+| any other | Off, Low, Medium, High, Extra high | |
 
 - Mistral 5 Nano and Muse Glimmer 1.5 have no *Off*, because their model cards don't document one
-- The selector is hidden when the server reports that the model has nothing to set
-- If the server refuses a level, the chat says so. Some servers ignore an unsupported level
-  silently, and then the answer comes with the model's default
+- The selector is hidden when the server reports that there is nothing to choose
+- If the server refuses a level, ChattyLAN asks again without it and says so. Until you reload the page,
+  that level is no longer offered for the model. Some servers silently ignore a level that the model
+  lacks or use the nearest one, which ChattyLAN can't notice
+- If you change to a model without the chat's level, the level is shown as *not available* and not sent
 
 ## Data & privacy
 
