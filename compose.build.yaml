@@ -1,0 +1,33 @@
+# ChattyLAN — build the image from this folder, to test local changes.
+#
+# Start / rebuild:  docker compose -f compose.build.yaml up -d --build
+# Stop:             docker compose -f compose.build.yaml down
+#
+# Runs on its own next to a copy deployed with docker-compose.yml: it has its own
+# project name, container, port (8081) and data folder (./data-build), so testing
+# never touches your real chats. Open http://<this-machine>:8081
+# (use a private window if you are signed in to the deployed copy on the same host).
+#
+# To deploy the latest published release, use docker-compose.yml instead.
+# Both files read the same optional .env (see .env.example).
+
+name: chattylan-build
+
+services:
+  chatty:
+    build: .
+    image: chattylan-build
+    container_name: chattylan-build
+    restart: unless-stopped
+    ports:
+      - "8081:8080"        # change the left side to your preferred port (container listens on 8080)
+    environment:
+      - MAX_USERS=10
+      - SESSION_DAYS=7
+      # The rest come from .env (see .env.example); empty = feature off
+      - DATA_KEY=${DATA_KEY:-}
+      - INITIAL_USER=${INITIAL_USER:-}
+      - INITIAL_PASSWORD=${INITIAL_PASSWORD:-}
+      - ALLOW_REGISTER=${ALLOW_REGISTER:-1}
+    volumes:
+      - ./data-build:/data # users, sessions and per-user chat data of the test copy

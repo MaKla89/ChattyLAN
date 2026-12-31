@@ -105,6 +105,8 @@ body.nav-closed #sidebar{width:0;border-right:none}
 #newNotebook{margin-top:10px}
 #importBtn{margin-bottom:10px}
 #newChat:hover,#newNotebook:hover,#importBtn:hover{border-color:var(--accent)}
+#sidebar .appVersion{border-top:1px solid var(--border);padding:8px 14px;white-space:nowrap}
+.appVersion{color:var(--muted);font-size:11.5px;text-align:center}
 #chatList{flex:1;overflow-y:auto;padding:0 6px 10px}
 .chatGroup{position:sticky;top:0;z-index:2;background:var(--panel);color:var(--muted);font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.8px;padding:9px 10px 4px}
 .chatItem{position:relative;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:13px;color:var(--muted);display:flex;justify-content:space-between;gap:6px;align-items:center;margin-bottom:2px;transition:background .15s ease,color .15s ease}
@@ -354,6 +356,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
       <button type="submit" id="authSubmit">Sign in</button>
     </form>
     <div class="authAlt" id="authAlt"></div>
+    <div class="appVersion"></div>
   </div>
 </div>
 <div id="settingsPanel" role="dialog" aria-modal="true" aria-label="Server settings">
@@ -373,6 +376,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
     <button id="importBtn" title="Load a saved conversation (.json)"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg> Import</button>
     <input type="file" id="importFile" accept=".json,application/json" hidden/>
     <div id="chatList"></div>
+    <div class="appVersion"></div>
   </aside>
   <section id="chatPane">
     <div id="messages"><div class="inner" id="msgInner"></div></div>
@@ -401,6 +405,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
 "use strict";
 const $=s=>document.querySelector(s);
 const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active',nav:'chatty.nav',notebooks:'chatty.notebooks',nbOpen:'chatty.nbOpen'};
+
+/* shown in the sidebar and on the login screen; lives here because a lone index.html and the
+   Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
+const APP_VERSION='1.7.0';
+document.querySelectorAll('.appVersion').forEach(el=>{el.textContent='ChattyLAN v'+APP_VERSION});
 
 /* ---------- inline SVG icons (emoji render inconsistently across OSes and can't be styled) ---------- */
 const ICONS={
