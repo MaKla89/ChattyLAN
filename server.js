@@ -467,7 +467,9 @@ const server=http.createServer(async(req,res)=>{
           })).filter(v=>v.summary):[],
           covered:n&&typeof n.covered==='object'&&n.covered&&!Array.isArray(n.covered)
             ?Object.fromEntries(Object.entries(n.covered).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,500))
-            :{}
+            :{},
+          // chats that were marked priority when the summary was written (staleness check)
+          coveredPriority:Array.isArray(n?.coveredPriority)?n.coveredPriority.filter(k=>typeof k==='string'&&k.length<=64).slice(0,500):[]
         })):[],
         activeId:typeof j.activeId==='string'?j.activeId:null
       };
