@@ -8,6 +8,10 @@
 A minimal web UI for chatting with a local LLM server on your LAN.
 Works with any **OpenAI-compatible** server: LM Studio, Unsloth Studio, llama.cpp `llama-server` (and friends like Ollama).
 
+> 🔒 **Made for a trusted LAN or a VPN, not for the open internet.** Don't forward a router
+> port to it. For access from outside, connect through a VPN such as WireGuard or Tailscale.
+> See [Security](#security).
+
 ## Two ways to use it
 
 | | **Mode 1 — single file** | **Mode 2 — login & multi-user** |
@@ -142,19 +146,61 @@ gitignored, so secrets never end up in the repo). Useful environment variables:
 | `DATA_KEY` | off | if set, per-user chat data is encrypted at rest (AES-256-GCM) |
 | `ALLOW_REGISTER` | on | set to `0` to disable self-registration |
 | `INITIAL_USER` / `INITIAL_PASSWORD` | — | pre-create an account on first boot (password ≥ 8 chars); this account is the admin (*Users* button) |
-| `FORCE_SECURE` | off | set to `1` if TLS is terminated in front of the server |
+| `FORCE_SECURE` | off | set to `1` if TLS is terminated in front of the server (marks the login cookie HTTPS-only) |
+| `TRUST_PROXY` | off | set to `1` only behind a reverse proxy: takes the client IP from the last `X-Forwarded-For` entry. Leave it off if clients can also reach the server directly, because they could then fake their address |
 
-Security notes: passwords are hashed with scrypt (per-user salt, constant-time
-compare), sessions use random 256-bit tokens in `HttpOnly; SameSite=Lax` cookies,
-and there's a per-IP lockout after 5 failed logins. Set `DATA_KEY` to encrypt chat
-data at rest (AES-256-GCM); without it the per-user data files are plain JSON —
-they also contain the upstream LLM **API key** you entered in the settings, so
-setting `DATA_KEY` is recommended. All data files are written atomically and with
-`0600` permissions; if `users.json` is ever found corrupt it is moved to
-`users.json.corrupt-*` and the server refuses to start rather than silently
-overwriting it (restore or delete that file). Back up the `./data` folder regularly.
-This is "simple yet secure" for a trusted LAN — it is not hardened against
-internet exposure (put it behind TLS if you do that).
+## Security
+
+ChattyLAN assumes that **only people and devices you trust can reach it**: your home or office
+LAN, or a VPN into it. Under that assumption the login keeps users' chats apart and stops
+guessing and cross-site attacks. It is **not** built for direct exposure to the internet.
+
+**What Mode 2 does**
+
+- Passwords are hashed with scrypt (per-user salt, constant-time compare). Sessions are random
+  256-bit tokens in `HttpOnly; SameSite=Lax` cookies
+- 5 failed logins lock an account for the address they came from for 15 minutes; 20 failures
+  lock the address itself
+- Request limits per minute: 10 logins/registrations per IP, and 300 data and 120 other API
+  requests per signed-in session
+- Saving and logout need a CSRF token, and the API only accepts JSON requests, so other
+  websites open in your browser can't act on your server
+- A Content-Security-Policy lets the browser run only the page's own script, and model answers
+  are escaped before they are shown
+- Data files are written atomically with `0600` permissions. If `users.json` is ever found
+  corrupt, it is moved to `users.json.corrupt-*` and the server refuses to start rather than
+  overwrite it (restore or delete that file)
+- With `docker-compose.yml`, the container is read-only except for `/data` and has almost no
+  system privileges
+
+**What it doesn't do**
+
+- **No encryption on the network.** Over plain `http://`, anyone who can listen in on the
+  network can read passwords and chats. That's usually fine on your own wired or WPA2/WPA3
+  network, but not on guest or shared Wi-Fi. A VPN encrypts the way to its endpoint; for the
+  rest, put an HTTPS reverse proxy in front
+- **The LLM server is separate.** Your browser talks to it directly, so ChattyLAN's login does
+  not protect it: anyone on the network can use it unless it has its own API key. From outside,
+  the VPN must reach the LLM server too. If ChattyLAN is served over HTTPS, browsers usually
+  block an `http://` LLM server
+- **Mode 1 has no login.** History and API key are readable by anyone using that browser profile
+- **There is no "change password" button yet**
+
+**Recommended setup**
+
+1. Don't forward a port on your router. Use a VPN (WireGuard, Tailscale, or your router's or
+   NAS's own) for access from outside
+2. Create the accounts, then set `ALLOW_REGISTER=0` in `.env`. Until then, anyone on the
+   network can register, and an account only gives access to its own chats
+3. Set `DATA_KEY` to encrypt chat data at rest (AES-256-GCM). Without it the files are plain
+   JSON, including the LLM **API key** from the settings. Keep the key somewhere safe: without
+   it the chats are lost
+4. To limit who can connect, publish the port on one address only, e.g.
+   `"192.168.1.10:8080:8080"` or the VPN address in `docker-compose.yml`. Docker's published
+   ports usually bypass host firewalls such as `ufw`
+5. Behind an HTTPS reverse proxy, set `FORCE_SECURE=1` and `TRUST_PROXY=1`, and make sure the
+   container can only be reached through the proxy
+6. Back up the `./data` folder regularly and keep the image up to date
 
 ## Server notes
 
@@ -177,7 +223,8 @@ same machine.
   to encrypt these files at rest (AES-256-GCM); by default they are plain JSON.
   Logins, failed logins, logouts and other security events are appended to
   `DATA_DIR/audit.log` with the username and IP address. That file is never
-  encrypted or rotated; you can delete it at any time.
+  encrypted. At 5 MB it moves to `audit.log.1`, replacing the previous one; you can
+  delete both at any time.
 - **Mode 1** (static hosting / `file://`): everything lives in your browser's
   `localStorage` under the keys `chatty.settings`, `chatty.chats`, `chatty.active`
   and `chatty.nav` (sidebar open/closed state).
