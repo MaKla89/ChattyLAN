@@ -12,7 +12,7 @@ Works with any **OpenAI-compatible** server: LM Studio, Unsloth Studio, llama.cp
 
 | | **Mode 1 — single file** | **Mode 2 — login & multi-user** |
 |---|---|---|
-| What you run | just `index.html` | `docker compose up -d --build` (or plain `node server.js`) |
+| What you run | just `index.html` | `docker compose up -d` (or plain `node server.js`) |
 | Setup | none — open the file or serve it statically | one Docker container on your NAS |
 | Users | 1 (your browser) | up to 10, each with username + password |
 | Where history lives | your browser's `localStorage` | on the server, per user (`./data`) |
@@ -67,19 +67,29 @@ text and image attachments still work and PDFs show a hint to convert them first
 ## Mode 2 — login & multi-user (Docker / NAS)
 
 The recommended way to share ChattyLAN with other people on your network.
-One container, no dependencies, no build step beyond the image build:
+One container, no dependencies, no build step — the image is published to
+`ghcr.io/makla89/chattylan` with every release (amd64 and arm64):
 
 ```sh
 cd ChattyLAN
 cp .env.example .env   # optional — set DATA_KEY / INITIAL_USER etc. (gitignored)
-docker compose up -d --build
+docker compose up -d
 # → open http://<nas-ip>:8080 and create your first account
 ```
+
+To update to the newest release (`latest`):
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+To build from source instead, uncomment `build: .` in `docker-compose.yml` and run
+`docker compose up -d --build`.
 
 On a **Synology** NAS: *Container Manager → Project → Add*, point it at this folder
 (it picks up `docker-compose.yml` automatically). The image is plain `node:alpine`,
 so any Docker-capable NAS works. Chat data persists in `./data` (a volume), so
-upgrades and container rebuilds don't lose anything. Inside the container the
+updates and container rebuilds don't lose anything. Inside the container the
 server listens on port 8080 (unprivileged); the `ports:` mapping exposes it on
 the host's 8080.
 
