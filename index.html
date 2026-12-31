@@ -1238,9 +1238,18 @@ async function generateNotebookSummary(nb){
     const sys=PROMPTS.summarySystem;
     /* Oldest conversation first: the blocks arrive in the order they happened, so "the more
        recent one wins" is also the block that comes last — a model reading linearly gets the
-       tie-breaker for free instead of having to infer recency from a title. */
-    const dated=blocks.map((b,i)=>({b,t:chatSpan(inner[i])})).sort((x,y)=>(x.t?x.t.from:0)-(y.t?y.t.from:0));
-    const user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words);
+       tie-breaker for free instead of having to infer recency from a title.
+       Priority chats are placed last so the "later wins" tie-breaker favors them. */
+    const dated=blocks.map((b,i)=>({b,t:chatSpan(inner[i]),p:!!inner[i].priority}))
+      .sort((x,y)=>{
+        if(x.p!==y.p)return x.p?1:-1; // non-priority first, priority last
+        return (x.t?x.t.from:0)-(y.t?y.t.from:0);
+      });
+    const hasPriority=dated.some(x=>x.p);
+    let user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words);
+    if(hasPriority){
+      user+='\n\nNote: The last conversation(s) are marked as priority by the user. When conversations disagree, the priority conversation(s) win over earlier ones.';
+    }
     summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
     // Save the current summary to history before replacing it
     if(nb.summary){
@@ -1821,6 +1830,17 @@ function renderNotebookOverview(){
     const row=document.createElement('div');row.className='nbChatRow';
     const t=document.createElement('span');t.className='t';t.textContent=c.title;
     row.appendChild(t);
+    // Priority toggle: priority chats win when summaries disagree
+    const pri=document.createElement('button');pri.type='button';pri.className='micon';
+    pri.title=c.priority?'Priority chat (wins conflicts) — click to remove priority':'Mark as priority (wins conflicts)';
+    pri.innerHTML=c.priority?svg(ICONS.check):svg(ICONS.branch);
+    if(c.priority)pri.style.color='var(--accent)';
+    pri.onclick=e=>{
+      e.stopPropagation();
+      c.priority=!c.priority;
+      save();renderMessages();
+    };
+    row.appendChild(pri);
     const cov=nb.covered&&nb.covered[c.id];
     const badge=document.createElement('span');
     if(!nb.summary){badge.className='nbBadge fresh';badge.textContent=c.messages.length+' msg'}
