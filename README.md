@@ -118,6 +118,17 @@ name in the header, which opens a list of all registered users with their last
 login date/time. If the account already existed before this feature was added,
 it is promoted to admin automatically on the next start.
 
+### Passwords
+
+- Everyone can change their own password: click your name, then *Change password*. Other devices
+  have to sign in again
+- **Forgotten password:** the admin opens *Users* and clicks *Reset password*. The new password is
+  shown once, to be passed on. The chats stay
+- **Forgotten admin password:** set `INITIAL_USER` to the admin's name, a new `INITIAL_PASSWORD`
+  and `RESET_PASSWORD=1` in `.env`, run `docker compose up -d`, sign in, and remove
+  `RESET_PASSWORD` again. This needs the `RESET_PASSWORD` line from the current
+  `docker-compose.yml`
+
 Chats **sync across devices** for the same account: the server keeps a revision
 counter and the UI polls it (cheap `ETag`/`304` checks, every few seconds and on
 tab focus), so a conversation open on your phone and your laptop stays in step. Changes made on
@@ -155,6 +166,7 @@ gitignored, so secrets never end up in the repo). Useful environment variables:
 | `DATA_KEY` | off | if set, per-user chat data is encrypted at rest (AES-256-GCM) |
 | `ALLOW_REGISTER` | on | set to `0` to disable self-registration |
 | `INITIAL_USER` / `INITIAL_PASSWORD` | — | pre-create an account on first boot (password ≥ 8 chars); this account is the admin (*Users* button) |
+| `RESET_PASSWORD` | off | set to `1` for one start to give the existing `INITIAL_USER` the `INITIAL_PASSWORD` (forgotten admin password) |
 | `FORCE_SECURE` | off | set to `1` if TLS is terminated in front of the server (marks the login cookie HTTPS-only) |
 | `TRUST_PROXY` | off | set to `1` only behind a reverse proxy: takes the client IP from the last `X-Forwarded-For` entry. Leave it off if clients can also reach the server directly, because they could then fake their address |
 
@@ -193,7 +205,8 @@ guessing and cross-site attacks. It is **not** built for direct exposure to the 
   the VPN must reach the LLM server too. If ChattyLAN is served over HTTPS, browsers usually
   block an `http://` LLM server
 - **Mode 1 has no login.** History and API key are readable by anyone using that browser profile
-- **There is no "change password" button yet**
+- **No password reset by e-mail.** The admin resets forgotten passwords, see
+  [Passwords](#passwords)
 
 **Recommended setup**
 

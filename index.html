@@ -63,15 +63,15 @@ header input{background:var(--bg);border:1px solid var(--edge);color:var(--text)
 #settingsBtn:hover{color:var(--text);background:var(--surface)}
 #navToggle{background:none;border:none;color:var(--muted);border-radius:6px;width:40px;height:40px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 #navToggle:hover{color:var(--text);background:var(--surface)}
-#settingsPanel{display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);align-items:flex-start;justify-content:center;padding:70px 16px 16px}
-#settingsPanel.open{display:flex}
+:is(#settingsPanel,#pwPanel){display:none;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.55);align-items:flex-start;justify-content:center;padding:70px 16px 16px}
+:is(#settingsPanel,#pwPanel).open{display:flex}
 .settingsCard{background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:14px;width:100%;max-width:480px}
 .settingsHead{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:20px;letter-spacing:-.025em}
 #settingsClose{background:none;border:none;color:var(--muted);cursor:pointer;padding:3px;border-radius:5px;display:inline-flex}
 #settingsClose:hover{color:var(--text)}
-#settingsPanel label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
-#settingsPanel input{background:var(--bg);border:1px solid var(--edge);color:var(--text);border-radius:6px;min-height:44px;padding:0 12px;font-size:16px;width:100%}
-#settingsPanel input:focus{outline:none;border-color:var(--accent)}
+:is(#settingsPanel,#pwPanel) label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+:is(#settingsPanel,#pwPanel) input{background:var(--bg);border:1px solid var(--edge);color:var(--text);border-radius:6px;min-height:44px;padding:0 12px;font-size:16px;width:100%}
+:is(#settingsPanel,#pwPanel) input:focus{outline:none;border-color:var(--accent)}
 #rightSide{margin-left:auto;display:flex;align-items:center;gap:8px}
 #usersBox{display:none;position:relative;align-items:center;font-size:14px;color:var(--text)}
 #usersBtn{background:none;border:1px solid var(--border);color:var(--text);cursor:pointer;font-size:14px;line-height:inherit;min-height:40px;padding:0 12px;display:flex;align-items:center;gap:7px;border-radius:6px}
@@ -201,6 +201,7 @@ body.nav-closed #sidebar{width:0;border-right:none}
 .msg.assistant .bubble{background:none;border:none;border-radius:0;padding:2px 0;word-wrap:break-word;font-size:16px;line-height:1.55}
 .msg.assistant .bubble>:is(p,ul,ol,blockquote){max-width:72ch}
 .msg.assistant .bubble.err{background:var(--errBg);border:1px solid var(--errBd);border-radius:12px;padding:10px 14px;color:var(--errTx);white-space:pre-wrap}
+.retryBtn{align-self:flex-start;margin-top:8px}
 .errNote{font-size:12.5px;color:var(--errTx);background:var(--errBg);border:1px solid var(--errBd);border-radius:6px;padding:5px 9px;white-space:pre-wrap}
 .bubble.typing::after{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--muted);margin-left:6px;box-shadow:9px 0 0 var(--muted),18px 0 0 var(--muted);animation:typingPulse 1s ease-in-out infinite}
 @keyframes typingPulse{0%,100%{opacity:.25}50%{opacity:1}}
@@ -294,10 +295,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
   .hbtnTxt{display:none}
   #userName{max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #usersDrop{min-width:0;max-width:min(320px,calc(100vw - 16px))}
+  #usersDrop th,#usersDrop td{white-space:normal}
   #composer{padding:8px 0 12px}
   #input{font-size:16px} /* <16px triggers iOS zoom-on-focus */
   #scrollBottomBtn{bottom:104px}
-  #settingsPanel{padding:16px}
+  :is(#settingsPanel,#pwPanel){padding:16px}
   .empty{margin-top:28px}
 }
 /* attachments: composer buttons, pending/doc chip bars, in-message rows */
@@ -335,6 +337,9 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
 .authLink:hover{text-decoration:underline}
 .authLink:disabled{color:var(--muted);cursor:default;text-decoration:none}
 .authNote{color:var(--muted);font-size:11.5px}
+.pwBtn{align-self:flex-start}
+#usersDrop .linkBtn{background:none;border:none;color:var(--accent);cursor:pointer;font-size:13px;padding:4px 0}
+#usersDrop .note{font-size:13px;color:var(--text);padding:8px;white-space:normal;user-select:text}
 </style>
 </head>
 <body>
@@ -348,7 +353,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
   <button id="settingsBtn" title="Server settings"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg></button>
   <span id="rightSide">
     <span id="usersBox"><button id="usersBtn" title="Registered users (admin)"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="hbtnTxt"> Users</span></button><div id="usersDrop"></div></span>
-    <span id="userChip"><button id="userBtn" title="Account"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="userName"></span></button><div id="userDrop"><button class="dropItem danger" id="logoutBtn"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg> Log out</button></div></span>
+    <span id="userChip"><button id="userBtn" title="Account"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span id="userName"></span></button><div id="userDrop"><button class="dropItem" id="pwBtn">Change password</button><button class="dropItem danger" id="logoutBtn"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg> Log out</button></div></span>
     <span id="status" role="button" tabindex="0" aria-expanded="false" title="Connection status"><span class="dot"></span><span id="statusText">not connected</span></span>
   </span>
 </header>
@@ -375,6 +380,16 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
     <label>API key<input id="apiKey" type="password" placeholder="API key (opt.)"/></label>
     <label>System prompt<input id="sysPrompt" placeholder="system prompt (opt.)"/></label>
   </div>
+</div>
+<div id="pwPanel" role="dialog" aria-modal="true" aria-label="Change password">
+  <form class="settingsCard" id="pwForm">
+    <div class="settingsHead"><span>Change password</span></div>
+    <label>Current password<input id="pwOld" type="password" autocomplete="current-password" required/></label>
+    <label>New password (8–128 characters)<input id="pwNew" type="password" autocomplete="new-password" minlength="8" maxlength="128" required/></label>
+    <label>Repeat the new password<input id="pwNew2" type="password" autocomplete="new-password" required/></label>
+    <div class="authErr" id="pwErr"></div>
+    <div class="nbActions"><button type="submit" class="nbBtn primary">Change password</button><button type="button" class="nbBtn" id="pwCancel">Cancel</button></div>
+  </form>
 </div>
 <div id="main">
   <aside id="sidebar">
@@ -457,6 +472,7 @@ let summaryLiveEl=null;  // the overview card to paint the streaming text into
 let models=[];
 let streaming=false,aborter=null;
 let streamJob=null;      // the answer being generated: {chat, am, old, attach}
+let summaryStopped=false; // by the user, not by the timeout
 let summaryAborter=null; // stops a notebook summary, used by the logout
 let sending=false; // synchronous guard against double-submit before streaming starts
 
@@ -797,7 +813,8 @@ function renderAuthAlt(){
     a.textContent=regOpenFlag?'No account yet? Create one':'Registration is closed \u2014 sign in instead';
     a.disabled=!regOpenFlag;
     if(regOpenFlag)a.onclick=()=>setAuthMode('register');
-    authAlt.appendChild(a);
+    const f=document.createElement('span');f.className='authNote';f.textContent='Forgot your password? The admin can reset it.';
+    authAlt.append(a,f);
   }else{
     const n=document.createElement('span');n.className='authNote';
     n.textContent='Up to '+maxUsersFlag+' users \u00B7 registration closes when the limit is reached.';
@@ -872,7 +889,7 @@ function clearSession(){
   pendingAtts=[];renderPendingBar();
   input.value='';input.style.height='auto';
   saveErrorShown=false;clearError();
-  closeUsersDrop();closeUserDrop();
+  closeUsersDrop();closeUserDrop();closePw();
   $('#usersBox').style.display='none';
   $('#userChip').style.display='none';
   bindValues();renderChatList();renderMessages();setStatus('','no server');
@@ -940,13 +957,31 @@ function renderUsers(list){
   usersDrop.innerHTML='';
   const mk=(tag,txt)=>{const el=document.createElement(tag);el.textContent=txt;return el};
   const t=document.createElement('table');
-  const hr=document.createElement('tr');hr.append(mk('th','User'),mk('th','Last login'));t.appendChild(hr);
+  const hr=document.createElement('tr');hr.append(mk('th','User'),mk('th','Last login'),mk('th',''));t.appendChild(hr);
   for(const u of list){
     const tr=document.createElement('tr');
-    tr.append(mk('td',u.name),mk('td',fmtLogin(u.lastLogin)));
+    const act=mk('td','');
+    if(u.name!==loggedInUser){
+      const b=mk('button','Reset password');b.type='button';b.className='linkBtn';
+      b.onclick=()=>resetPassword(u.name);
+      act.appendChild(b);
+    }
+    tr.append(mk('td',u.name),mk('td',fmtLogin(u.lastLogin)),act);
     t.appendChild(tr);
   }
   usersDrop.appendChild(t);
+}
+async function resetPassword(name){
+  if(!confirm('Give '+name+' a new password? The old one stops working and '+name+' is signed out everywhere. The chats stay.'))return;
+  const n=document.createElement('div');n.className='note';
+  try{
+    const j=await apiJSON('api/users/reset','POST',{user:name});
+    n.append('New password for '+name+': ');
+    const c=document.createElement('code');c.textContent=j.password;
+    n.append(c,'. It is shown only now. '+name+' can change it after signing in.');
+  }catch(e){n.textContent=e.message}
+  usersDrop.querySelector('.note')?.remove();
+  usersDrop.appendChild(n);
 }
 async function openUsers(){
   if(usersDrop.classList.contains('open')){usersDrop.classList.remove('open');return}
@@ -964,7 +999,25 @@ function closeUsersDrop(){usersDrop.classList.remove('open')}
 usersBtn.onclick=e=>{e.stopPropagation();openUsers()};
 document.addEventListener('click',e=>{if(!e.target.closest('#usersBox'))closeUsersDrop()});
 
-/* user chip: dropdown with the logout action */
+/* change password */
+const pwPanel=$('#pwPanel');
+function closePw(){pwPanel.classList.remove('open');$('#pwForm').reset();$('#pwErr').textContent=''}
+$('#pwBtn').onclick=()=>{closeUserDrop();closePw();pwPanel.classList.add('open');$('#pwOld').focus()};
+$('#pwCancel').onclick=closePw;
+pwPanel.addEventListener('mousedown',e=>{if(e.target===pwPanel)closePw()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closePw()});
+$('#pwForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const err=$('#pwErr');err.textContent='';
+  if($('#pwNew').value!==$('#pwNew2').value){err.textContent='The new passwords are not the same.';return}
+  try{
+    await apiJSON('api/password','POST',{current:$('#pwOld').value,password:$('#pwNew').value});
+    closePw();
+    alert('Your password is changed. Other devices have to sign in again.');
+  }catch(x){err.textContent=x.message}
+});
+
+/* user chip: dropdown with account actions */
 const userBtn=$('#userBtn'),userDrop=$('#userDrop');
 function closeUserDrop(){userDrop.classList.remove('open')}
 userBtn.onclick=e=>{e.stopPropagation();userDrop.classList.toggle('open')};
@@ -1247,13 +1300,18 @@ function deleteNotebook(id){
 }
 /* was this chat's priority flag different when the summary was written? */
 function priorityChanged(nb,c){return !!c.priority!==(nb.coveredPriority||[]).includes(c.id)}
-/* chats whose message count or priority differs from what the summary covers (or that
+/* does the chat hold something else than when `at` was the time and it had `count` messages?
+   A regenerated answer leaves the count as it was, but is newer. */
+function chatChanged(c,count,at){return count!==c.messages.length||c.messages.some(m=>(m.ts||0)>(at||0))}
+/* chats that were in the summary, but have left the notebook since */
+function leftChats(nb){return Object.keys(nb.covered||{}).filter(id=>chats.find(c=>c.id===id)?.notebookId!==nb.id).length}
+/* chats whose content or priority differs from what the summary covers (or that
    it doesn't cover at all) -> the notebook summary is out of date */
 function notebookStale(nb){
-  let stale=0;
+  let stale=leftChats(nb);
   for(const c of notebookChats(nb.id)){
     const cov=nb.covered&&nb.covered[c.id];
-    if(cov!==c.messages.length||priorityChanged(nb,c))stale++;
+    if(chatChanged(c,cov,nb.summaryAt)||priorityChanged(nb,c))stale++;
   }
   return stale;
 }
@@ -1267,7 +1325,7 @@ function incrementalChats(nb,inner,det){
   if(!nb.summary||nb.summaryDetail!==det.label)return null;
   if(Object.keys(covered).some(id=>!inner.some(c=>c.id===id)))return null;
   if(inner.some(c=>c.id in covered?priorityChanged(nb,c):c.priority))return null;
-  const changed=inner.filter(c=>covered[c.id]!==c.messages.length);
+  const changed=inner.filter(c=>chatChanged(c,covered[c.id],nb.summaryAt));
   if(!changed.length)return null;
   const read=inner.filter(c=>c.priority||changed.includes(c));
   return read.length<inner.length?read:null;
@@ -1311,6 +1369,7 @@ function openMoveMenu(chatId,x,y){
     moveChatTo(chatId,n.id);
     closeMoveMenu();
   };
+  menu.appendChild(nb);
   menu.classList.add('open');
   const r=menu.getBoundingClientRect();
   menu.style.left=Math.max(6,Math.min(x,innerWidth-r.width-8))+'px';
@@ -1534,11 +1593,13 @@ async function generateNotebookSummary(nb){
   const det=nbDetail(nb);
   const srcCap=nbSourceCap(det);
   // counts as of now: a message written while this runs must still show up as a change
-  const counts=Object.fromEntries(all.map(c=>[c.id,c.messages.length]));
+  const startedAt=Date.now();
+  const counts=Object.fromEntries(all.map(c=>[c.id,streamJob&&streamJob.chat===c?-1:c.messages.length])); // -1: an answer is still being written
   const incremental=incrementalChats(nb,all,det);
   const inner=incremental||all; // the chats this run reads
   summaryBusy=true;summaryBusyNbId=nb.id;summaryStream='';summaryStatus='';summaryLiveEl=null;
   renderMessages(); // overview shows the progress line and receives the live card
+  summaryStopped=false;
   const abort=summaryAborter=new AbortController();
   /* idle-based timeout instead of a wall-clock cap: local models can need minutes of
      prefill before the FIRST token arrives (generous window), but once tokens flow,
@@ -1567,14 +1628,15 @@ async function generateNotebookSummary(nb){
       const head='### Chat: '+c.title+(used[i].p?PROMPTS.priorityMark:'')+when+'\n';
       const raw=nbTranscript(c,srcCap);
       if(raw.length<=det.digestTok*3*1.5){ blocks.push(head+raw); continue }
-      const cached=c.digest&&c.digestMsgCount===c.messages.length&&c.digestTok===det.digestTok&&
+      const cached=c.digest&&!chatChanged(c,c.digestMsgCount,c.digestAt)&&c.digestTok===det.digestTok&&
         c.digestSourceCap===srcCap&&c.digestVer===DIGEST_VER;
       if(cached){ blocks.push(head+c.digest); continue }
       summaryStatus='Digesting chat '+(i+1)+' of '+inner.length+': \u201C'+c.title+'\u201D'+(inner.length>1?' (pass 1)':'');
       paint();
+      const count=counts[c.id],sentMsgs=c.messages.length,readAt=Date.now();
       const txt=await nbCompletion([{role:'system',content:PROMPTS.digestSystem},{role:'user',content:PROMPTS.digestUser(c.title,span,raw,Math.max(80,Math.round(det.digestTok*0.75)))}],armIdle,null,abort.signal);
-      c.digest=txt.slice(0,8000);c.digestMsgCount=c.messages.length;c.digestTok=det.digestTok;
-      c.digestSourceCap=srcCap;c.digestAt=Date.now();c.digestVer=DIGEST_VER;
+      c.digest=txt.slice(0,8000);c.digestMsgCount=count===-1?-1:sentMsgs;c.digestTok=det.digestTok;
+      c.digestSourceCap=srcCap;c.digestAt=readAt;c.digestVer=DIGEST_VER;
       digests++;
       blocks.push(head+c.digest);
     }
@@ -1607,12 +1669,12 @@ async function generateNotebookSummary(nb){
     }
     nb.summary=summaryStream.trim().slice(0,Math.min(NB_SUMMARY_CAP,det.cap));
     nb.summaryDetail=det.label;
-    nb.summaryAt=Date.now();
+    nb.summaryAt=startedAt; // what was written later counts as a change
     nb.covered=counts;
     nb.coveredPriority=used.filter(x=>x.p).map(x=>x.id);
     clearError();
   }catch(e){
-    if(ready)showError('Could not update the notebook summary: '+(e.name==='AbortError'?'no model response \u2014 timed out while waiting. The model may still be loading, or a chat is too long for this model\u2019s context. The previous summary is kept; digests already computed are cached and reused.':e.message));
+    if(ready&&!summaryStopped)showError('Could not update the notebook summary: '+(e.name==='AbortError'?'no model response \u2014 timed out while waiting. The model may still be loading, or a chat is too long for this model\u2019s context. The previous summary is kept; digests already computed are cached and reused.':e.message));
   }finally{
     clearTimeout(idleTimer);
     if(rafId)cancelAnimationFrame(rafId);
@@ -1657,7 +1719,7 @@ function notebookItemEl(nb){
   const inner=notebookChats(nb.id);
   cnt.textContent=inner.length?String(inner.length):'';
   const stale=notebookStale(nb);
-  if(stale&&nb.summary){const dot=document.createElement('span');dot.className='nbDot';dot.title=stale+' chat'+(stale===1?'':'s')+' changed since the summary was updated';d.appendChild(dot)}
+  if(stale&&nb.summary){const dot=document.createElement('span');dot.className='nbDot';dot.title=stale+' chat'+(stale===1?'':'s')+' changed or left since the summary was updated';d.appendChild(dot)}
   const ren=document.createElement('span');ren.className='icon renIco';ren.innerHTML=svg(ICONS.pen);ren.title='Rename notebook';
   ren.onclick=e=>{e.stopPropagation();startRename(nb,d,t)};
   const nb2=document.createElement('span');nb2.className='icon';nb2.innerHTML=svg(ICONS.plus);nb2.title='New chat in this notebook';
@@ -1918,6 +1980,7 @@ function msgEl(m,idx,isLast){
   const isErr=m.role==='assistant'&&!!m.error;
   const showBranch=m.role==='user'&&idx>0;
   const showRegen=isLast&&m.role==='assistant';
+  const unanswered=isLast&&m.role==='user'; // stopped before the first word, or the page was closed
   const canCopy=!!m.content;
   let icons=null;
   if(showBranch||showRegen||canCopy){
@@ -1972,8 +2035,14 @@ function msgEl(m,idx,isLast){
   else if(isErr&&!m.content){b.classList.add('err');b.innerHTML=svg(ICONS.warn)+' '+esc(m.error)}
   else b.innerHTML=md(m.content);
   body.appendChild(b);
+  if(m.role==='assistant'&&!m.content&&!m.reasoning&&!isErr&&isLast)b.textContent='No answer was stored.';
   if(Array.isArray(m.atts)&&m.atts.length)body.appendChild(attRow(m.atts));
-  if(isErr&&m.content){const n=document.createElement('div');n.className='errNote';n.innerHTML=svg(ICONS.warn)+' '+esc(m.error)}
+  if(unanswered){
+    const r=document.createElement('button');r.type='button';r.className='nbBtn retryBtn';
+    r.innerHTML=svg(ICONS.refresh)+'<span>Get an answer</span>';r.onclick=regenerate;
+    body.appendChild(r);
+  }
+  if(isErr&&m.content){const n=document.createElement('div');n.className='errNote';n.innerHTML=svg(ICONS.warn)+' '+esc(m.error);body.appendChild(n)}
   d.appendChild(body);
   return d;
 }
@@ -2072,6 +2141,12 @@ function renderNotebookOverview(){
     upd.onclick=()=>generateNotebookSummary(nb);
   }
   actions.appendChild(upd);
+  if(summaryBusy){
+    const stop=document.createElement('button');stop.type='button';stop.className='nbBtn';
+    stop.innerHTML=svg(ICONS.stop)+'<span>Stop</span>';
+    stop.onclick=()=>{summaryStopped=true;summaryAborter?.abort()};
+    actions.appendChild(stop);
+  }
   const add=document.createElement('button');add.type='button';add.className='nbBtn';
   add.innerHTML=svg(ICONS.plus)+'<span>New chat in notebook</span>';
   add.onclick=()=>{nbOpenSet.add(nb.id);newChat(nb.id)};
@@ -2112,7 +2187,7 @@ function renderNotebookOverview(){
 
   if(stale&&nb.summary){
     const n=document.createElement('div');n.className='nbNote';
-    n.innerHTML=svg(ICONS.warn)+' '+esc(stale+' chat'+(stale===1?' has':'s have')+' changed since this summary was updated. The chats below still get the current summary as context \u2014 click \u201CUpdate summary\u201D to refresh it.');
+    n.innerHTML=svg(ICONS.warn)+' '+esc(stale+' chat'+(stale===1?' has':'s have')+' changed or left the notebook since this summary was updated. The chats below still get the current summary as context \u2014 click \u201CUpdate summary\u201D to refresh it.');
     wrap.appendChild(n);
   }
 
@@ -2199,7 +2274,7 @@ function renderNotebookOverview(){
     const badge=document.createElement('span');
     if(!nb.summary){badge.className='nbBadge fresh';badge.textContent=c.messages.length+' msg'}
     else if(cov===undefined){badge.className='nbBadge stale';badge.textContent='not in summary'}
-    else if(cov!==c.messages.length){badge.className='nbBadge stale';badge.textContent='changed since summary'}
+    else if(chatChanged(c,cov,nb.summaryAt)){badge.className='nbBadge stale';badge.textContent='changed since summary'}
     else if(priorityChanged(nb,c)){badge.className='nbBadge stale';badge.textContent='priority changed'}
     else{badge.className='nbBadge fresh';badge.textContent='in summary'}
     row.appendChild(badge);
@@ -2239,13 +2314,20 @@ function showError(msg){const b=$('#errorBar');b.style.display='block';b.textCon
 function clearError(){$('#errorBar').style.display='none'}
 
 async function send(){
-  if(sending||streaming||view==='notebook')return;
+  if(view==='notebook')return;
+  if(sending||streaming){
+    const other=streamJob&&streamJob.chat!==activeChat()&&streamJob.chat.title;
+    if(($('#input').value.trim()||pendingAtts.length)&&other)showError('An answer in \u201C'+other+'\u201D is still being written. Wait for it, or press Stop.');
+    return;
+  }
   const text=$('#input').value.trim();
   if(!text&&!pendingAtts.length)return;
   const open=pendingAtts.find(a=>a.status!=='ready');
   if(open){showError('\u201C'+open.name+'\u201D '+(open.status==='reading'?'is still being read. Send again in a moment.':'could not be read. Remove it, then send again.'));return}
   const atts=pendingAtts;
   if(!normalizeBase(settings.baseUrl)){showError('Enter a server URL first.');return}
+  if(!settings.model&&models.length===1)pickModel(models[0].id);
+  if(!settings.model&&models.length){showError('Pick a model first.');openModelDrop();return}
   sending=true;
   clearError();
   const chat=activeChat()||newChat();
@@ -2280,7 +2362,6 @@ async function regenerate(){
 }
 
 function branchAt(index){
-  if(streaming)return;
   const src=activeChat();if(!src||index<1||index>=src.messages.length)return;
   const c={id:newId(),
     title:src.title+' (branch)',
@@ -2649,6 +2730,13 @@ function renderDocsBar(){
    Retries on network errors, HTTP 5xx, and 429 (rate limit).
    Respects Retry-After header when present.
    Does NOT retry on other 4xx errors. Respects AbortSignal. */
+function wait(ms,signal){
+  return new Promise((res,rej)=>{
+    const stop=()=>{clearTimeout(t);rej(new DOMException('Aborted','AbortError'))};
+    const t=setTimeout(()=>{signal?.removeEventListener('abort',stop);res()},ms);
+    if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
+  });
+}
 async function fetchWithRetry(url,opts,maxRetries=3){
   const retries=maxRetries;
   for(let attempt=0;attempt<=retries;attempt++){
@@ -2666,9 +2754,9 @@ async function fetchWithRetry(url,opts,maxRetries=3){
           let delay=Math.min(1000*Math.pow(2,attempt),8000);
           if(retryAfter){
             const seconds=parseInt(retryAfter,10);
-            if(!isNaN(seconds))delay=seconds*1000;
+            if(!isNaN(seconds))delay=Math.min(seconds,30)*1000; // a busy server may name an hour
           }
-          await new Promise(r=>setTimeout(r,delay));
+          await wait(delay,opts.signal);
           continue;
         }
       }
@@ -2678,7 +2766,7 @@ async function fetchWithRetry(url,opts,maxRetries=3){
       if(e.name==='AbortError')throw e;
       if(attempt<retries){
         const delay=Math.min(1000*Math.pow(2,attempt),8000);
-        await new Promise(r=>setTimeout(r,delay));
+        await wait(delay,opts.signal);
         continue;
       }
       throw e;
@@ -2939,8 +3027,8 @@ const toggleStatusText=()=>{const on=st.classList.toggle('showText');st.setAttri
 st.onclick=toggleStatusText;
 st.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleStatusText()}};}
 
-$('#newChat').onclick=()=>{if(!streaming){newChat();closeNavOnMobile()}};
-$('#newNotebook').onclick=()=>{if(!streaming)newNotebook()};
+$('#newChat').onclick=()=>{newChat();closeNavOnMobile()};
+$('#newNotebook').onclick=()=>newNotebook();
 $('#importBtn').onclick=()=>$('#importFile').click();
 $('#importFile').addEventListener('change',e=>{
   const f=e.target.files[0];
