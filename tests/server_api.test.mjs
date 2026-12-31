@@ -1,8 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -10,7 +11,8 @@ import { dirname, join } from 'node:path';
 // Runs the real server.js the way the README does (plain `node server.js`)
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), '..', 'server.js');
 const OLD = 'a'.repeat(64); // a session saved before CSRF tokens existed
-let dir, proc, base;
+const GONE = 'b'.repeat(64); // a session of an account that no longer exists
+let dir, proc, base, port;
 
 const freePort = () => new Promise((resolve, reject) => {
   const s = createServer().on('error', reject);
@@ -25,11 +27,11 @@ const call = (path, method, headers = {}, body) => fetch(base + path, {
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'chattylan-'));
   writeFileSync(join(dir, 'users.json'), JSON.stringify({ alice: { name: 'alice', salt: '00', hash: '00' } }));
-  writeFileSync(join(dir, 'sessions.json'), JSON.stringify({ [OLD]: { user: 'alice', exp: Date.now() + 3600e3 } }));
-  const port = await freePort();
+  writeFileSync(join(dir, 'sessions.json'), JSON.stringify({ [OLD]: { user: 'alice', exp: Date.now() + 3600e3 }, [GONE]: { user: 'bob', exp: Date.now() + 3600e3 } }));
+  port = await freePort();
   base = 'http://127.0.0.1:' + port;
   proc = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, PORT: port, HOST: '127.0.0.1', DATA_DIR: dir, DATA_KEY: '', INITIAL_USER: '' },
+    env: { ...process.env, PORT: port, HOST: '127.0.0.1', DATA_DIR: dir, DATA_KEY: '', INITIAL_USER: '', ALLOW_REGISTER: '1', MAX_USERS: '10', TRUST_PROXY: '1' },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   for (let i = 0; i < 100; i++) {
@@ -63,4 +65,72 @@ test('a session without a CSRF token gets one, and can save and log out', async 
 
   assert.equal((await call('/api/logout', 'POST', h)).status, 200);
   assert.equal((await call('/api/me', 'GET')).status, 401);
+});
+
+// Each test gets its own client address (TRUST_PROXY is on), so the limits don't mix
+const post = (path, ip, body, headers = {}) => fetch(base + path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, ...headers },
+  body: typeof body === 'string' ? body : JSON.stringify(body),
+});
+const login = (ip, username, password) => post('/api/login', ip, { username, password });
+
+test('a malformed request path is refused and the server keeps running', async () => {
+  const reply = await new Promise((resolve, reject) => {
+    let out = '';
+    const s = connect(port, '127.0.0.1', () => s.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    s.on('data', d => { out += d; }).on('end', () => resolve(out)).on('error', reject);
+  });
+  assert.match(reply, /^HTTP\/1\.1 400 /);
+  assert.equal((await fetch(base + '/api/status')).status, 200);
+});
+
+test('names of built-in object properties are neither sessions nor users', async () => {
+  for (const t of ['__proto__', 'constructor', GONE]) {
+    const res = await call('/api/me', 'GET', { cookie: 'chatty_session=' + t });
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('set-cookie'), null);
+    assert.equal((await login('10.0.0.1', t, 'whatever1')).status, 401);
+  }
+});
+
+test('login and registration accept only small JSON objects', async () => {
+  const user = { username: 'mallory', password: 'password1' };
+  assert.equal((await post('/api/register', '10.0.0.2', user, { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await post('/api/login', '10.0.0.2', 'null')).status, 400);
+  assert.equal((await post('/api/login', '10.0.0.2', '{')).status, 400);
+  assert.equal((await post('/api/login', '10.0.0.2', { username: 5 })).status, 401);
+  assert.equal((await post('/api/login', '10.0.0.2', { username: 'x'.repeat(20000) })).status, 413);
+});
+
+test('CSRF tokens of any length are refused with 403', async () => {
+  const res = await post('/api/register', '10.0.0.3', { username: 'carol', password: 'password1' });
+  const cookie = res.headers.get('set-cookie').split(';')[0];
+  for (const t of ['short', 'f'.repeat(64)]) assert.equal((await call('/api/data', 'PUT', { cookie, 'X-CSRF-Token': t }, {})).status, 403);
+});
+
+test('five failures lock one account for that address, not the others', async () => {
+  await post('/api/register', '10.0.0.4', { username: 'dave', password: 'password1' });
+  await post('/api/register', '10.0.0.4', { username: 'erin', password: 'password1' });
+  for (let i = 0; i < 5; i++) assert.equal((await login('10.0.0.5', 'dave', 'wrong')).status, 401);
+  assert.equal((await login('10.0.0.5', 'erin', 'password1')).status, 200);
+  assert.equal((await login('10.0.0.5', 'dave', 'password1')).status, 429); // erin's login didn't clear it
+  assert.equal((await login('10.0.0.6', 'dave', 'password1')).status, 200);
+});
+
+test('signed-in users have their own request limit; the log gets one line per exceeded limit', async () => {
+  const cookies = [];
+  for (const u of ['dave', 'erin']) cookies.push((await login('10.0.0.7', u, 'password1')).headers.get('set-cookie').split(';')[0]);
+  const poll = cookie => call('/api/data', 'GET', { cookie, 'X-Forwarded-For': '10.0.0.7' }).then(r => r.status);
+  let last; for (let i = 0; i < 303; i++) last = await poll(cookies[0]);
+  assert.equal(last, 429);
+  assert.equal(await poll(cookies[1]), 200);
+  assert.equal(readFileSync(join(dir, 'audit.log'), 'utf8').split('rate_limit_exceeded').length - 1, 1);
+});
+
+test('the CSP allows the inline script by hash only', async () => {
+  const res = await fetch(base + '/');
+  const script = (await res.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
+  const src = res.headers.get('content-security-policy').match(/script-src ([^;]*)/)[1];
+  assert.equal(src, `'self' 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
 });

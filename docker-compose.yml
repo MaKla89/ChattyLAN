@@ -28,5 +28,13 @@ services:
       - INITIAL_USER=${INITIAL_USER:-}
       - INITIAL_PASSWORD=${INITIAL_PASSWORD:-}
       - ALLOW_REGISTER=${ALLOW_REGISTER:-1}
+      - FORCE_SECURE=${FORCE_SECURE:-}
+      - TRUST_PROXY=${TRUST_PROXY:-}
     volumes:
       - ./data:/data       # users, sessions and per-user chat data
+    # The server only needs to write to /data, so everything else is taken away.
+    # DAC_OVERRIDE lets it write there even if the folder belongs to another user.
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]

@@ -3,6 +3,30 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## v1.7.1 — Security hardening for LAN and VPN use
+
+Accounts, sessions and chats carry over; nothing has to be changed when updating. To also get
+the container restrictions, take over the new `docker-compose.yml`.
+
+- **README**: a new *Security* section says what the app is made for (a trusted LAN or a VPN,
+  not the open internet) and what to set up
+- Malformed requests are answered with an error instead of disrupting the server
+- Login, registration and saving only accept JSON requests, so other websites open in the same
+  browser can't create accounts in the background
+- The login lockout counts per address and account (5 failures), plus 20 failures per address.
+  One person's typos no longer lock out everybody behind the same proxy, and signing in to one
+  account no longer resets the count for another
+- Rate limits count per signed-in session instead of per IP, and data requests go up from 60 to
+  300 per minute, so several open tabs no longer hit the limit
+- `TRUST_PROXY=1` takes the client address from a reverse proxy. `FORCE_SECURE` now also works
+  from `.env` with Docker
+- The browser only runs the page's own script (Content-Security-Policy with a hash instead of
+  `'unsafe-inline'`), and API responses are no longer cached
+- Removing an account from `users.json` also ends its sessions at the next start
+- `audit.log` moves to `audit.log.1` at 5 MB, and no longer records what was typed as username
+  when it can't be one
+- The compose files run the container read-only and without the privileges it doesn't need
+
 ## v1.7.0 — Priority chats, faster summary updates and a Docker image
 
 **After updating, reload every ChattyLAN tab that was already open.** Mode 2 now requires a

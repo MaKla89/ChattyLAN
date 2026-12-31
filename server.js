@@ -8,7 +8,9 @@
  *     refreshed on every authenticated request, persisted to disk)
  *   - per-user data storage (settings + chats) under DATA_DIR/users/
  *   - self-service registration, capped at MAX_USERS (default 10)
- *   - simple per-IP lockout after 5 failed logins (15 minutes)
+ *   - login lockout (15 minutes) after 5 failures per IP + account, 20 per IP
+ *
+ * Meant for a trusted LAN or a VPN, not for direct exposure to the internet.
  *
  * Env vars:
  *   PORT          listen port            (default 80)
@@ -20,6 +22,8 @@
  *                 without it the data files are plain JSON
  *   ALLOW_REGISTER  set to "0" to disable self-registration entirely
  *   FORCE_SECURE  set to "1" if TLS is terminated in front of this server
+ *   TRUST_PROXY   set to "1" only behind a reverse proxy: takes the client IP
+ *                 from the last X-Forwarded-For entry
  *   INITIAL_USER / INITIAL_PASSWORD
  *                 if set and no users exist yet, this account is created on
  *                 first start (password must be >= 8 chars). This account is
@@ -36,8 +40,10 @@ const HOST=process.env.HOST||'0.0.0.0';
 const DATA_DIR=process.env.DATA_DIR||path.join(__dirname,'data');
 const MAX_USERS=Math.max(1,+(process.env.MAX_USERS||10));
 const SESSION_MS=Math.max(1,+(process.env.SESSION_DAYS||7))*86400e3;
+const TRUST_PROXY=process.env.TRUST_PROXY==='1';
 const COOKIE='chatty_session';
 const MAX_BODY=24*1024*1024; // 24 MB: chat JSON incl. downscaled base64 image attachments (localStorage's ~5 MB is the practical client-side cap)
+const MAX_AUTH_BODY=16*1024; // login/register take a username and a password; anyone can call them
 
 /* optional at-rest encryption for per-user chat data (AES-256-GCM) */
 const DATA_KEY_BUF=process.env.DATA_KEY?crypto.scryptSync(process.env.DATA_KEY,'chattylan-data-key-v1',32):null;
@@ -85,8 +91,11 @@ function writeFileAtomic(file,data){
   fs.writeFileSync(tmp,data,{mode:0o600});
   fs.renameSync(tmp,file);
 }
-let users=loadJSON(USERS_FILE,{});    // key(lowercase) -> {name, salt, hash, admin?, lastLogin?}
-let sessions=loadJSON(SESSIONS_FILE,{}); // token -> {user, exp, savedAt?}
+/* no prototype: these are looked up with names and tokens the client sends, and
+   "__proto__" or "constructor" must not find anything */
+const dict=o=>Object.assign(Object.create(null),o);
+let users=dict(loadJSON(USERS_FILE,{}));    // key(lowercase) -> {name, salt, hash, admin?, lastLogin?}
+let sessions=dict(loadJSON(SESSIONS_FILE,{})); // token -> {user, exp, savedAt?}
 {const n=Object.keys(sessions).length;
  for(const t of Object.keys(sessions))if(sessions[t].exp<Date.now())delete sessions[t];
  if(Object.keys(sessions).length!==n)saveSessions();} // persist the purge
@@ -118,6 +127,8 @@ function verifyPassword(pw,rec){
   const stored=Buffer.from(rec.hash||'','hex');
   return stored.length===h.length&&crypto.timingSafeEqual(h,stored);
 }
+/* checked when the account doesn't exist, so that the response time doesn't tell */
+const DUMMY_REC={salt:crypto.randomBytes(16).toString('hex'),hash:crypto.randomBytes(64).toString('hex')};
 
 /* optional initial account (handy for NAS first boot) — always the admin */
 if(process.env.INITIAL_USER){
@@ -141,35 +152,40 @@ if(process.env.INITIAL_USER){
 
 /* ---------- audit logging ---------- */
 const AUDIT_FILE=path.join(DATA_DIR,'audit.log');
+const AUDIT_MAX=5*1024*1024; // then it moves to audit.log.1, replacing the previous one
 function audit(event,details={}){
   const entry=JSON.stringify({ts:new Date().toISOString(),event,...details})+'\n';
+  try{if(fs.statSync(AUDIT_FILE).size>AUDIT_MAX)fs.renameSync(AUDIT_FILE,AUDIT_FILE+'.1')}catch{}
   try{fs.appendFileSync(AUDIT_FILE,entry,{mode:0o600})}catch{}
   console.log('[audit]',entry.trim());
 }
 
-/* ---------- rate limiting (per IP, per endpoint class) ---------- */
-const rateLimits=new Map(); // ip -> {path -> {count, resetAt}}
+/* ---------- rate limiting (per client, per endpoint class) ---------- */
+/* a client is a session once signed in, else an IP: people behind one proxy or NAT
+   then don't use up each other's limit */
+const rateLimits=new Map(); // client -> {class -> {count, resetAt}}
 const RATE_LIMITS={
-  auth:{window:60e3,max:10},   // login/register: 10 per minute
+  auth:{window:60e3,max:10},   // login/register: 10 per minute, always per IP
   api:{window:60e3,max:120},   // general API: 120 per minute
-  data:{window:60e3,max:60},   // data sync: 60 per minute
+  data:{window:60e3,max:300},  // data sync: every open tab polls 12 times a minute
 };
 function rateLimitKey(path){
   if(path==='/api/login'||path==='/api/register')return'auth';
   if(path==='/api/data')return'data';
   return'api';
 }
-function checkRateLimit(ip,path){
+function checkRateLimit(req,ip,path){
   const cls=rateLimitKey(path);
   const limit=RATE_LIMITS[cls];
   const now=Date.now();
-  let entry=rateLimits.get(ip);
-  if(!entry){entry={};rateLimits.set(ip,entry)}
+  const client=cls!=='auth'&&getSession(req)?'session '+parseCookies(req)[COOKIE]:ip;
+  let entry=rateLimits.get(client);
+  if(!entry){entry={};rateLimits.set(client,entry)}
   let bucket=entry[cls];
   if(!bucket||bucket.resetAt<now){bucket={count:0,resetAt:now+limit.window};entry[cls]=bucket}
   bucket.count++;
   if(bucket.count>limit.max){
-    return{limited:true,retryAfter:Math.ceil((bucket.resetAt-now)/1000)};
+    return{limited:true,first:bucket.count===limit.max+1,retryAfter:Math.ceil((bucket.resetAt-now)/1000)};
   }
   return{limited:false};
 }
@@ -182,50 +198,66 @@ setInterval(()=>{
   }
 },60e3).unref();
 
-/* ---------- login throttle (per IP) ---------- */
-const fails=new Map(); // ip -> {n, until, t}
-function throttled(ip){
-  const f=fails.get(ip);
-  if(!f)return false;
-  if(f.until>Date.now())return true;
-  fails.delete(ip);
-  return false;
+/* ---------- login throttle ---------- */
+/* Two counters: per IP + account, and per IP with a higher limit against trying many
+   accounts. Someone failing on one account then doesn't lock out everybody else who
+   shares the address. A good login clears only its own account's counter, so signing in
+   to your own account doesn't buy more guesses at another one. */
+const FAIL_MS=15*60e3;
+const fails=new Map(); // key -> {n, t}
+const failKeys=(ip,u)=>[[ip+' '+u.slice(0,32),5],[ip,20]];
+function throttled(ip,u){
+  return failKeys(ip,u).some(([k,max])=>{
+    const f=fails.get(k);
+    return !!f&&f.n>=max&&Date.now()-f.t<FAIL_MS;
+  });
 }
-function noteFail(ip){
-  const f=fails.get(ip)||{n:0,until:0,t:0};
-  f.n++;f.t=Date.now();
-  if(f.n>=5)f.until=Date.now()+15*60e3; // 5 failures -> 15 min lockout
-  fails.set(ip,f);
+function noteFail(ip,u){
+  const now=Date.now();
+  for(const [k] of failKeys(ip,u)){
+    const f=fails.get(k);
+    fails.set(k,{n:f&&now-f.t<FAIL_MS?f.n+1:1,t:now});
+  }
 }
-// drop entries idle for over an hour so the Map can't grow without bound
-// (one entry per IP that ever failed a login otherwise). An hour is longer
-// than the lockout, so no pending penalty is lost.
+// drop expired entries so the Map can't grow without bound
 setInterval(()=>{
   const now=Date.now();
-  for(const [ip,f] of fails)if(now-f.t>3600e3)fails.delete(ip);
-},3600e3).unref();
+  for(const [k,f] of fails)if(now-f.t>=FAIL_MS)fails.delete(k);
+},FAIL_MS).unref();
 
 /* ---------- helpers ---------- */
 function validUsername(u){return typeof u==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{1,31}$/.test(u)}
 function regOpen(){return process.env.ALLOW_REGISTER!=='0'&&Object.keys(users).length<MAX_USERS}
 
-function readBody(req){
+function httpError(status,msg){const e=new Error(msg);e.status=status;return e} // the request handler answers with it
+function readBody(req,max){
   return new Promise((resolve,reject)=>{
-    let size=0;const chunks=[];
-    req.on('data',c=>{size+=c.length;if(size>MAX_BODY){reject(new Error('body too large'));req.destroy()}else chunks.push(c)});
+    let size=0;let chunks=[];
+    req.on('data',c=>{
+      size+=c.length;
+      if(size>max){chunks=[];reject(httpError(413,'Request is too large.'))} // the response closes the connection
+      else chunks.push(c);
+    });
     req.on('end',()=>resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error',reject);
   });
 }
-async function readJSON(req){
-  const body=await readBody(req);
-  if(!body)return{};
-  try{return JSON.parse(body)}
-  catch{const e=new Error('invalid JSON');e.status=400;throw e} // caller maps to 400, not 500
+/* Only application/json: another website can make the browser post plain text or form data
+   here without asking, but JSON needs a CORS preflight, which this server never grants. */
+async function readJSON(req,max=MAX_BODY){
+  if(!/^application\/json\s*(;|$)/i.test(req.headers['content-type']||''))throw httpError(415,'Content-Type must be application/json');
+  const body=await readBody(req,max);
+  let j;try{j=JSON.parse(body||'{}')}catch{throw httpError(400,'invalid JSON')}
+  if(!j||typeof j!=='object'||Array.isArray(j))throw httpError(400,'invalid JSON');
+  return j;
+}
+function clientIp(req){
+  const fwd=TRUST_PROXY&&String(req.headers['x-forwarded-for']||'').split(',').pop().trim();
+  return (fwd||req.socket.remoteAddress||'?').slice(0,64);
 }
 function json(res,code,obj,headers={}){
   const body=JSON.stringify(obj);
-  res.writeHead(code,{...headers,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
+  res.writeHead(code,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
   res.end(body);
 }
 /* what a notebook summary (or an older version of it) was written from: message count per
@@ -258,7 +290,8 @@ function sessionCookie(token,secure){
 function getSession(req){
   const t=parseCookies(req)[COOKIE];
   if(!t||!sessions[t])return null;
-  if(sessions[t].exp<Date.now()){delete sessions[t];saveSessions();return null}
+  // expired, or the account was removed from users.json
+  if(sessions[t].exp<Date.now()||!users[sessions[t].user]){delete sessions[t];saveSessions();return null}
   return sessions[t];
 }
 function currentUser(req,res){
@@ -293,16 +326,26 @@ function verifyCsrf(req,session){
   if(!session)return false;
   const header=req.headers['x-csrf-token'];
   if(!header||!session.csrf)return false;
-  return crypto.timingSafeEqual(Buffer.from(header),Buffer.from(session.csrf));
+  const a=Buffer.from(header),b=Buffer.from(session.csrf);
+  return a.length===b.length&&crypto.timingSafeEqual(a,b); // timingSafeEqual throws on different lengths
 }
 
 /* ---------- static HTML (cached; re-read when index.html changes on disk) ---------- */
 const INDEX_FILE=path.join(__dirname,'index.html');
-let htmlCache=null,htmlMtime=0;
+let htmlCache=null,htmlMtime=0,htmlCsp='';
 function readIndexHtml(){
   let st;try{st=fs.statSync(INDEX_FILE)}catch{return null}
-  if(!htmlCache||st.mtimeMs!==htmlMtime){htmlCache=fs.readFileSync(INDEX_FILE);htmlMtime=st.mtimeMs}
+  if(!htmlCache||st.mtimeMs!==htmlMtime){htmlCache=fs.readFileSync(INDEX_FILE);htmlMtime=st.mtimeMs;htmlCsp=buildCsp(htmlCache.toString('utf8'))}
   return htmlCache;
+}
+/* Allow exactly the inline script in index.html, by its hash. Markup that slipped through
+   the escaping of a model's answer could then still not run a script. */
+function buildCsp(html){
+  const hashes=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(m=>"'sha256-"+crypto.createHash('sha256').update(m[1].replace(/\r\n?/g,'\n')).digest('base64')+"'");
+  return"default-src 'none'; script-src 'self' "+hashes.join(' ')+"; worker-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' http: https:; img-src blob: data:; "+
+    // these are not covered by default-src; frame-ancestors is also ignored in a <meta> CSP
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 }
 
 /* vendored pdf.js (index.html lazy-loads vendor/pdf.min.js when a PDF is attached).
@@ -319,14 +362,14 @@ function serveVendor(res,req,name){
 
 /* ---------- server ---------- */
 const server=http.createServer(async(req,res)=>{
-  const url=new URL(req.url,'http://localhost');
-  const ip=req.socket.remoteAddress||'?';
+  const ip=clientIp(req);
   try{
+    let url;try{url=new URL(req.url,'http://localhost')}catch{throw httpError(400,'bad request')}
     // Rate limiting for all API endpoints
     if(url.pathname.startsWith('/api/')){
-      const rl=checkRateLimit(ip,url.pathname);
+      const rl=checkRateLimit(req,ip,url.pathname);
       if(rl.limited){
-        audit('rate_limit_exceeded',{ip,path:url.pathname});
+        if(rl.first)audit('rate_limit_exceeded',{ip,path:url.pathname});
         return json(res,429,{error:'Rate limit exceeded. Try again later.'},{ 'Retry-After':String(rl.retryAfter)});
       }
     }
@@ -337,8 +380,9 @@ const server=http.createServer(async(req,res)=>{
 
     if(url.pathname==='/api/register'&&req.method==='POST'){
       if(!regOpen())return json(res,403,{error:'Registration is closed (user limit reached or disabled).'});
-      let j;try{j=await readJSON(req)}catch{return json(res,400,{error:'invalid JSON'})}
-      const u=(j.username||'').trim(),p=j.password;
+      const j=await readJSON(req,MAX_AUTH_BODY);
+      if(!regOpen())return json(res,403,{error:'Registration is closed (user limit reached or disabled).'}); // others may have registered meanwhile
+      const u=String(j.username||'').trim(),p=j.password;
       if(!validUsername(u))return json(res,400,{error:'Username must be 2\u201332 chars: letters, digits, _ . -'});
       if(typeof p!=='string'||p.length<8||p.length>128)return json(res,400,{error:'Password must be 8\u2013128 characters.'});
       const key=u.toLowerCase();
@@ -352,16 +396,16 @@ const server=http.createServer(async(req,res)=>{
     }
 
     if(url.pathname==='/api/login'&&req.method==='POST'){
-      if(throttled(ip))return json(res,429,{error:'Too many failed attempts \u2014 try again in 15 minutes.'});
-      let j;try{j=await readJSON(req)}catch{return json(res,400,{error:'invalid JSON'})}
-      const u=(j.username||'').trim().toLowerCase(),p=j.password;
+      const j=await readJSON(req,MAX_AUTH_BODY);
+      const u=String(j.username||'').trim().toLowerCase(),p=j.password;
+      if(throttled(ip,u))return json(res,429,{error:'Too many failed attempts \u2014 try again in 15 minutes.'});
       const rec=users[u];
-      if(!rec||typeof p!=='string'||!verifyPassword(p,rec)){
-        noteFail(ip);
-        audit('login_failed',{ip,user:u});
+      if(!verifyPassword(typeof p==='string'?p:'',rec||DUMMY_REC)||!rec){
+        noteFail(ip,u);
+        audit('login_failed',{ip,user:validUsername(u)?u:'(invalid name)'}); // could be anything, even a password
         return json(res,401,{error:'Invalid username or password.'});
       }
-      fails.delete(ip);
+      fails.delete(failKeys(ip,u)[0][0]);
       rec.lastLogin=new Date().toISOString();
       saveUsers();
       newSession(res,req,u);
@@ -418,7 +462,7 @@ const server=http.createServer(async(req,res)=>{
         if(req.headers['if-none-match']===etag)return res.writeHead(304).end();
         return json(res,200,data,{ETag:etag});
       }
-      let j;try{j=await readJSON(req)}catch{return json(res,400,{error:'invalid JSON'})}
+      const j=await readJSON(req);
       // keep only the known shape (defense in depth)
       const out={
         settings:{
@@ -498,15 +542,16 @@ const server=http.createServer(async(req,res)=>{
       if(!html)return json(res,500,{error:'index.html is missing next to server.js'});
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache',
         'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer',
-        // frame-ancestors is ignored in a <meta> CSP, so enforce framing via headers too
-        'Content-Security-Policy':"default-src 'none'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'unsafe-inline'; connect-src 'self' http: https:; img-src blob: data:; frame-ancestors 'none'; form-action 'self'"});
+        'Content-Security-Policy':htmlCsp});
       return res.end(html);
     }
 
     json(res,404,{error:'not found'});
   }catch(e){
-    console.error(req.method+' '+req.url+' ->',e&&e.stack||e); // client still gets a generic message
-    json(res,e&&e.status||500,{error:e&&e.status?e.message:'internal error'});
+    const status=e&&e.status||500;
+    if(status===500)console.error(req.method+' '+req.url+' ->',e&&e.stack||e); // client still gets a generic message
+    if(res.headersSent)return res.destroy();
+    json(res,status,{error:status===500?'internal error':e.message},status===413?{Connection:'close'}:{});
   }
 });
 
