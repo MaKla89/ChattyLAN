@@ -418,6 +418,7 @@ const server=http.createServer(async(req,res)=>{
           title:String((c&&c.title)||'Chat').slice(0,200),
           createdAt:Number.isFinite(c&&c.createdAt)?c.createdAt:0,
           notebookId:typeof c?.notebookId==='string'?c.notebookId.slice(0,64):null,
+          priority:!!(c&&c.priority),
           // pass-1 digest cache for notebook summaries (regenerated when the chat changes)
           digest:typeof c?.digest==='string'?c.digest.slice(0,8000):'',
           digestMsgCount:Number.isFinite(c?.digestMsgCount)?c.digestMsgCount:0,
@@ -456,6 +457,11 @@ const server=http.createServer(async(req,res)=>{
           detail:typeof n?.detail==='string'?n.detail.slice(0,16):'standard',
           summaryDetail:typeof n?.summaryDetail==='string'?n.summaryDetail.slice(0,16):'',
           summaryAt:Number.isFinite(n&&n.summaryAt)?n.summaryAt:0,
+          summaryHistory:Array.isArray(n&&n.summaryHistory)?n.summaryHistory.slice(0,10).map(v=>({
+            summary:typeof v?.summary==='string'?v.summary.slice(0,32000):'',
+            summaryAt:Number.isFinite(v&&v.summaryAt)?v.summaryAt:0,
+            summaryDetail:typeof v?.summaryDetail==='string'?v.summaryDetail.slice(0,16):''
+          })).filter(v=>v.summary):[],
           covered:n&&typeof n.covered==='object'&&n.covered&&!Array.isArray(n.covered)
             ?Object.fromEntries(Object.entries(n.covered).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,500))
             :{}
