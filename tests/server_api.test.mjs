@@ -50,11 +50,16 @@ test('a session without a CSRF token gets one, and can save and log out', async 
   assert.equal((await (await call('/api/me', 'GET')).json()).csrf, csrf); // stable across reloads
 
   const h = { 'X-CSRF-Token': csrf };
-  const summaryHistory = [{ summary: 'older version', summaryAt: 5, summaryDetail: 'Standard' }];
-  const saved = await call('/api/data', 'PUT', h, { notebooks: [{ id: 'n', summary: 'now', summaryHistory }] });
+  const summaryHistory = [{ summary: 'older version', summaryAt: 5, summaryDetail: 'Standard', covered: { c: 3 }, coveredPriority: ['c'] }];
+  const saved = await call('/api/data', 'PUT', h, {
+    chats: [{ id: 'c', priority: true }],
+    notebooks: [{ id: 'n', summary: 'now', summaryHistory, coveredPriority: ['c'] }],
+  });
   assert.equal(saved.status, 200);
   const data = await (await call('/api/data', 'GET')).json();
   assert.deepEqual(data.notebooks[0].summaryHistory, summaryHistory);
+  assert.deepEqual(data.notebooks[0].coveredPriority, ['c']);
+  assert.equal(data.chats[0].priority, true);
 
   assert.equal((await call('/api/logout', 'POST', h)).status, 200);
   assert.equal((await call('/api/me', 'GET')).status, 401);
