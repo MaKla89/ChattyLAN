@@ -3,6 +3,36 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## v1.7.0 — Priority chats, faster summary updates and a Docker image
+
+**After updating, reload every ChattyLAN tab that was already open.** Mode 2 now requires a
+security token that the old page doesn't send, so an old tab can't save to the server.
+
+- **Version number in the UI**: shown at the bottom of the sidebar and on the login screen
+- **Priority chats**: a star on each chat in the notebook overview. When chats disagree, a
+  starred one wins in the summary; otherwise the later date still wins. Changing a star marks
+  the summary as outdated
+- **Incremental summary updates**: when only some chats changed, the update sends the current
+  summary plus the changed and starred chats instead of everything. It still rebuilds from all
+  chats when the detail level or a star changed, or when a chat was deleted or moved out. Click
+  the button again when nothing changed to force a rebuild
+- **Summary history**: the last 10 versions of a notebook summary are kept and can be restored
+- **Document limits per request**: about 30k tokens for conversation documents and 15k tokens
+  for the attachments of one message. The chip shows when a document is cut or left out
+- Attaching the same file twice is refused with a message
+- Requests to the model server are retried up to three times after a network error, HTTP 5xx or
+  429, honouring `Retry-After`
+- **Docker image**: every release is published to `ghcr.io/makla89/chattylan` for amd64 and
+  arm64, and `docker-compose.yml` now uses it. Take over the new compose file once, then update
+  with `docker compose pull && docker compose up -d`. Building from source still works, see the
+  README. Data in `./data` is kept
+- Mode 2 security: CSRF tokens on saving and logout, and per-IP rate limits (per minute: 10
+  login/registration, 60 data and 120 other API requests). Behind a reverse proxy all users
+  share one IP and therefore one limit
+- Mode 2: logins, failed logins, logouts and other security events are written to
+  `data/audit.log` with username and IP address. The file is not encrypted or rotated
+- Development: automated tests with `npm test` (Node's built-in runner, no dependencies)
+
 ## v1.6.0 — Documents as context
 
 - **Attachments**: a paperclip button (per message) and a book button (whole conversation)

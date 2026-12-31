@@ -1,6 +1,6 @@
 {
   "name": "chattylan",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Minimal web UI for chatting with a local LLM server on your LAN",
   "scripts": {
     "test": "node --test"
