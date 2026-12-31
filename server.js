@@ -306,6 +306,7 @@ function cleanChat(c){
     createdAt:Number.isFinite(c&&c.createdAt)?c.createdAt:0,
     notebookId:typeof c?.notebookId==='string'?c.notebookId.slice(0,64):null,
     priority:!!(c&&c.priority),
+    effort:typeof c?.effort==='string'&&/^[a-z]{1,16}$/.test(c.effort)?c.effort:'', // reasoning level, '' = default
     // pass-1 digest cache for notebook summaries (regenerated when the chat changes)
     digest:typeof c?.digest==='string'?c.digest.slice(0,8000):'',
     digestMsgCount:Number.isFinite(c?.digestMsgCount)?c.digestMsgCount:0,

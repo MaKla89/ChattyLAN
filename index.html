@@ -58,6 +58,9 @@ header input{background:var(--bg);border:1px solid var(--edge);color:var(--text)
 .modelOpt:hover,.modelOpt.hl{background:var(--surface)}
 .modelOpt.sel{color:var(--accent)}
 .modelOpt.dim{color:var(--muted);cursor:default}
+.effortWrap{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.effortWrap[hidden]{display:none}
+#effort{background:var(--bg);border:1px solid var(--edge);color:var(--text);border-radius:6px;min-height:40px;padding:0 8px;font-size:14px;cursor:pointer}
 #settingsBtn{background:none;border:none;color:var(--muted);border-radius:6px;width:40px;height:40px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 #settingsBtn svg,#navToggle svg{width:19px;height:19px}
 #settingsBtn:hover{color:var(--text);background:var(--surface)}
@@ -270,7 +273,7 @@ button.send.stop{background:none;border-color:var(--edge);color:var(--err)}
 #scrollBottomBtn{display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:118px;z-index:30;width:36px;height:36px;border-radius:50%;background:var(--surface);border:1px solid var(--border);color:var(--muted);cursor:pointer;align-items:center;justify-content:center;transition:color .15s ease,border-color .15s ease}
 #scrollBottomBtn.show{display:flex}
 #scrollBottomBtn:hover{color:var(--text);border-color:var(--accent)}
-button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,.chatItem:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 /* Touch devices have no hover: keep action icons visible and comfortably tappable */
 @media(hover:none){
@@ -285,8 +288,11 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
   header{padding:8px;gap:6px}
   header .logo{font-size:17px;margin:0 2px}
   /* two tidy rows instead of a cramped wrap: row 1 = toggle/logo/settings/account,
-     row 2 = model picker stretched across the full width */
-  .modelWrap{order:5;flex:1 1 100%}
+     row 2 = model picker and reasoning level, across the full width */
+  header::after{content:"";order:4;flex:0 0 100%;margin-top:-6px} /* line break; the margin takes back its gap */
+  .modelWrap{order:5;flex:1 1 0;min-width:0}
+  .effortWrap{order:5}
+  #effort{font-size:16px} /* as #input */
   #model{width:100%}
   .modelDrop{max-width:calc(100vw - 24px)}
   #rightSide{gap:6px;min-width:0}
@@ -351,6 +357,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,.chatItem:focus-
     <input id="model" placeholder="model" spellcheck="false"/>
     <div id="modelDrop" class="modelDrop"></div>
   </div>
+  <label class="effortWrap" id="effortWrap" title="How much the model thinks before it answers. Saved for each chat. Default leaves it to the server." hidden>Reasoning<select id="effort"></select></label>
   <button id="settingsBtn" title="Server settings"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg></button>
   <span id="rightSide">
     <span id="usersBox"><button id="usersBtn" title="Registered users (admin)"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="hbtnTxt"> Users</span></button><div id="usersDrop"></div></span>
@@ -431,7 +438,7 @@ const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active'
 
 /* shown in the sidebar and on the login screen; lives here because a lone index.html and the
    Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
-const APP_VERSION='1.8.1';
+const APP_VERSION='1.9.0';
 document.querySelectorAll('.appVersion').forEach(el=>{el.textContent='ChattyLAN v'+APP_VERSION});
 
 /* ---------- inline SVG icons (emoji render inconsistently across OSes and can't be styled) ---------- */
@@ -793,6 +800,7 @@ function bindValues(){
   $('#model').value=settings.model||'';
   $('#apiKey').value=settings.apiKey||'';
   $('#sysPrompt').value=settings.systemPrompt||'';
+  updateEffort();probeEffort();
 }
 
 /* ---------- auth screen ---------- */
@@ -1054,10 +1062,13 @@ async function fetchModels(){
     const j=await res.json();
     models=(j.data||[]).map(m=>({id:m.id,ctx:modelCtx(m)}));
     for(const m of models)if(m.ctx)ctxSeen.set(ctxKey(m.id),m.ctx);
+    const raw=(j.data||[])[0]||{};
+    serverHint=raw.owned_by==='llamacpp'?'llama':typeof raw.loaded==='boolean'?'unsloth':'';
+    probeEffort();
     setStatus('ok',models.length+' model'+(models.length===1?'':'s'));
   }catch(e){setStatus('err',e.message)}
   if(modelDrop.classList.contains('open'))renderModelDrop();
-  renderDocsBar();updateCtxBar();
+  renderDocsBar();updateCtxBar();updateEffort();
 }
 function scheduleModels(){clearTimeout(modelTimer);modelTimer=setTimeout(fetchModels,500)}
 function setStatus(cls,text){
@@ -1065,6 +1076,147 @@ function setStatus(cls,text){
   // toggle classes instead of rewriting className, so "busy" and "showText" survive status updates
   s.classList.toggle('ok',cls==='ok');s.classList.toggle('err',cls==='err');
   s.title=text;$('#statusText').textContent=text;
+}
+
+/* ---------- reasoning level ----------
+   A chat stores the chosen level in chat.effort ('' = Default: nothing extra is sent). Which
+   levels a model has comes from the server when it says so, else from the model's documentation,
+   else a common set is offered. A stored level that the current model lacks is not sent. */
+const EFFORT_LABELS={off:'Off',on:'On',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Max',ultra:'Ultra'};
+const EFFORT_COMMON=['off','low','medium','high'];
+/* From the model cards, December 2026. No 'off' where the card doesn't document one. */
+const EFFORT_DOCS=[
+  [/qwen[-_ ]?3[._]8(?!\d|b)/i,['off','low','medium','xhigh']],
+  [/qwen[-_ ]?4(?!\d|b|\.\d)/i,['off','low','high','xhigh']],
+  [/gemma[-_ ]?4(?!\d|b|\.\d)/i,['off','on']],
+  [/mistral[-_ ]?5([-_.]0)?[-_ ]?nano|nemochonk[-_ ]?nano/i,['low','high','max']],
+  [/glimmer[-_ ]?(muse[-_ ]?)?1[._-]5/i,['low','medium','high','xhigh']],
+  [/gpt[-_ ]?oss/i,['low','medium','high']]
+];
+function effortDocs(model){const d=EFFORT_DOCS.find(([re])=>re.test(model||''));return d?d[1]:null}
+/* Level names as servers report them -> ours, lowest first. 'on' only matters without levels. */
+function effortList(values){
+  const names=values.map(v=>v===false||v==='none'||v==='off'?'off':v===true?'on':v).filter(v=>typeof v==='string'&&/^[a-z]{1,16}$/.test(v));
+  const order=Object.keys(EFFORT_LABELS),rank=v=>order.includes(v)?order.indexOf(v):order.length;
+  const list=[...new Set(names)].sort((a,b)=>rank(a)-rank(b));
+  return list.some(v=>v!=='on'&&v!=='off')?list.filter(v=>v!=='on'):list;
+}
+/* What each kind of server reports about one model: {levels}, or null when it doesn't say. */
+function effortFromLlama(props,docs){
+  const caps=props.chat_template_caps||{},tpl=String(props.chat_template||'');
+  const has=caps.reasoning_effort_levels,no=caps.reasoning_effort_rejected||[];
+  if(Array.isArray(has)&&has.length){
+    // It lists what the template tells apart, which can be any word, and leaves out the level that
+    // equals the template's fallback. So the documented levels count, minus those it refuses.
+    const known=(docs||[]).filter(v=>!no.includes(v));
+    if(known.some(v=>v!=='off'&&v!=='on'))return{levels:known};
+    return{levels:effortList([...has,...(tpl.includes('enable_thinking')?['off']:[])])};
+  }
+  if(tpl.includes('enable_thinking')&&!tpl.includes('reasoning_effort'))return{levels:['off','on']};
+  return tpl&&!tpl.includes('reasoning_effort')?{levels:[]}:null;
+}
+function effortFromLmStudio(j,model){
+  const id=model.toLowerCase(),is=x=>String(x||'').toLowerCase()===id;
+  const m=j.models.find(m=>is(m.key)||(m.loaded_instances||[]).some(i=>is(i.id)));
+  const c=m&&m.capabilities&&m.capabilities.reasoning;
+  return c&&Array.isArray(c.allowed_options)?{levels:effortList(c.allowed_options),def:c.default}:null;
+}
+function effortFromOllama(j){
+  if(j.thinking&&Array.isArray(j.thinking.values))return{levels:effortList(j.thinking.values)};
+  return Array.isArray(j.capabilities)&&!j.capabilities.includes('thinking')?{levels:[]}:null;
+}
+function effortFromUnsloth(j,model){
+  if(![j.active_model,j.model_identifier,...(j.serving||[])].includes(model))return null; // another model is loaded
+  if(!j.supports_reasoning||j.reasoning_always_on)return{levels:[]};
+  if(j.reasoning_style==='enable_thinking')return{levels:['off','on']};
+  const levels=j.reasoning_effort_levels||[];
+  if(!levels.length)return null;
+  return{levels:effortList(j.reasoning_style==='enable_thinking_effort'?['off',...levels]:levels)};
+}
+/* The request fields for a level. kind: the server, if known; docs: the model is documented */
+function effortParams(level,kind,def,docs){
+  if(!level)return{};
+  const think=level!=='off',toggle=level==='on'||level==='off';
+  const effort={reasoning_effort:level==='off'?'none':level==='on'?'high':level};
+  if(kind==='llama')return level==='on'?{chat_template_kwargs:{enable_thinking:true}}:effort;
+  if(kind==='unsloth')return level==='on'?{enable_thinking:true}:{...effort,...(toggle?{enable_thinking:false}:{})};
+  // these two take a level for "on" and turn it into on; LM Studio logs a warning, so only if needed
+  if(kind==='lmstudio')return level==='on'&&def==='on'?{}:effort;
+  if(kind==='ollama')return effort;
+  return toggle&&docs?{...effort,chat_template_kwargs:{enable_thinking:think}}:effort; // e.g. vLLM
+}
+const effortSeen=new Map();   // server + model -> {levels, def}
+const serverKinds=new Map();  // server + key -> 'llama' | ... | null (none of these)
+const effortBusy=new Set();
+let serverHint='';
+/* undefined: not this kind of server. null: it is, but doesn't tell about this model (yet). */
+const EFFORT_PROBES={
+  async llama(get,root,base,model){
+    // autoload=false: with several models, asking must not load one
+    const j=await get(root+'/props?model='+encodeURIComponent(model)+'&autoload=false');
+    if(!j)return serverHint==='llama'?null:undefined;
+    return j.chat_template_caps||j.chat_template?effortFromLlama(j,effortDocs(model)):undefined;
+  },
+  async lmstudio(get,root,base,model){
+    const j=await get(root+'/api/v1/models');
+    return j&&Array.isArray(j.models)?effortFromLmStudio(j,model):undefined;
+  },
+  async ollama(get,root,base,model){
+    const j=await get(root+'/api/show',{method:'POST',body:JSON.stringify({model})});
+    return j&&(j.details||j.capabilities)?effortFromOllama(j):undefined;
+  },
+  async unsloth(get,root,base,model){
+    const j=await get(base+'/status?model='+encodeURIComponent(model));
+    return j&&'supports_reasoning' in j?effortFromUnsloth(j,model):undefined;
+  }
+};
+const kindKey=()=>normalizeBase(settings.baseUrl)+'\n'+settings.apiKey;
+async function probeEffort(){
+  const base=normalizeBase(settings.baseUrl),model=settings.model,key=ctxKey(model),kk=kindKey();
+  if(!base||!model||!models.length||effortSeen.has(key)||effortBusy.has(key)||serverKinds.get(kk)===null)return;
+  effortBusy.add(key);
+  const headers=authHeaders();
+  const get=async(url,opts)=>{
+    try{
+      const res=await fetch(url,{headers,signal:AbortSignal.timeout?.(5000),...opts});
+      const j=res.ok?await res.json():null;
+      return j&&typeof j==='object'?j:null;
+    }catch{return null}
+  };
+  const known=serverKinds.get(kk);
+  const kinds=known?[known]:[...new Set([serverHint,...Object.keys(EFFORT_PROBES)])].filter(Boolean);
+  let kind=known||null;
+  for(const k of kinds){
+    const info=await EFFORT_PROBES[k](get,base.replace(/\/v\d+$/,''),base,model);
+    if(info===undefined)continue;
+    kind=k;
+    if(info)effortSeen.set(key,info);
+    break;
+  }
+  serverKinds.set(kk,kind);
+  effortBusy.delete(key);
+  updateEffort();
+}
+function effortOptions(){
+  const seen=effortSeen.get(ctxKey(settings.model));
+  return seen?seen.levels:effortDocs(settings.model)||EFFORT_COMMON;
+}
+/* the level that applies to a chat with the current model */
+function chatEffort(chat){return chat&&chat.effort&&effortOptions().includes(chat.effort)?chat.effort:''}
+function effortFields(chat){
+  return effortParams(chatEffort(chat),serverKinds.get(kindKey()),effortSeen.get(ctxKey(settings.model))?.def,!!effortDocs(settings.model));
+}
+function effortHint(msg,level){
+  return level&&/reasoning|thinking|effort|chat_template_kwargs/i.test(msg)
+    ?'The model or server refused the reasoning level \u201C'+(EFFORT_LABELS[level]||level)+'\u201D. Choose another one next to the model, or Default, and retry. ('+msg+')':msg;
+}
+function updateEffort(){
+  const sel=$('#effort'),levels=effortOptions();
+  $('#effortWrap').hidden=view==='notebook'||!settings.model||!levels.length;
+  const want=['',...levels];
+  if([...sel.options].map(o=>o.value).join()!==want.join())
+    sel.replaceChildren(...want.map(v=>new Option(v?EFFORT_LABELS[v]||v:'Default',v)));
+  sel.value=chatEffort(activeChat());
 }
 
 /* ---------- minimal markdown (offline, no deps) ---------- */
@@ -1555,6 +1707,7 @@ function nbTranscript(c,tokCap){
 }
 /* one streaming chat completion, resolves with the full text; onDelta gets the running
    text so callers can paint progress. `signal` lets the caller's idle timeout abort it. */
+// Without the reasoning level: that belongs to a chat, and a summary reads many of them.
 async function nbCompletion(messages,armIdle,onDelta,signal){
   armIdle(180000); // generous window until the first token arrives (cold model, long prefill)
   const res=await fetchWithRetry(normalizeBase(settings.baseUrl)+'/chat/completions',{
@@ -1798,7 +1951,7 @@ function downloadText(name,text,mime){
 }
 function downloadChat(c){
   downloadText(safeName(c.title)+'.json',
-    JSON.stringify({app:'chatty-lan',version:3,title:c.title,savedAt:new Date().toISOString(),docs:c.docs||[],messages:c.messages},null,2),
+    JSON.stringify({app:'chatty-lan',version:3,title:c.title,savedAt:new Date().toISOString(),effort:c.effort||'',docs:c.docs||[],messages:c.messages},null,2),
     'application/json');
 }
 function chatToMarkdown(c){
@@ -1841,6 +1994,7 @@ function importChat(file){
       if(!msgs.length)throw new Error('no valid messages in file');
       const c={id:newId(),
         title:(typeof d.title==='string'&&d.title)||'Imported chat',messages:msgs,createdAt:Date.now(),
+        effort:typeof d.effort==='string'&&/^[a-z]{1,16}$/.test(d.effort)?d.effort:'',
         docs:Array.isArray(d.docs)?d.docs.filter(x=>x&&typeof x.text==='string').slice(0,ATT.maxDocs).map(x=>({kind:'text',name:String(x.name||'').slice(0,200),text:x.text,note:String(x.note||'').slice(0,200),...(typeof x.range==='string'&&x.range?{range:x.range.slice(0,200)}:{})})):[]};
       chats.unshift(c);activeId=c.id;save();renderChatList();renderMessages();clearError();
     }catch(err){showError('Import failed: '+err.message)}
@@ -2087,6 +2241,7 @@ function attRow(atts){
 
 function renderMessages(){
   const inner=$('#msgInner');inner.innerHTML='';
+  updateEffort();
   if(view==='notebook'){renderNotebookOverview();return}
   $('#composer').style.display=''
   renderDocsBar();
@@ -2387,6 +2542,7 @@ function branchAt(index){
   const src=activeChat();if(!src||index<1||index>=src.messages.length)return;
   const c={id:newId(),
     title:src.title+' (branch)',
+    effort:src.effort||'',
     notebookId:src.notebookId||null, // a branch stays in the same notebook (uncovered -> flagged stale)
     docs:(src.docs||[]).map(d=>({...d})), // the branch keeps the conversation documents
     messages:src.messages.slice(0,index).map(m=>({role:m.role,content:m.content,reasoning:m.reasoning||'',error:m.error||'',ts:Number.isFinite(m.ts)?m.ts:0,
@@ -2893,10 +3049,11 @@ async function generate(chat,old=null){
       scrollBottom();
     });
   };
+  const effort=chatEffort(chat);
   try{
     const res=await fetchWithRetry(normalizeBase(settings.baseUrl)+'/chat/completions',{
       method:'POST',signal:aborter.signal,headers:authHeaders(),
-      body:JSON.stringify({model:settings.model,messages:buildMessages(chat),stream:true,stream_options:{include_usage:true}})
+      body:JSON.stringify({model:settings.model,messages:buildMessages(chat),stream:true,stream_options:{include_usage:true},...effortFields(chat)})
     });
     if(!res.ok){
       let d='';try{d=(await res.text()).slice(0,300)}catch{}
@@ -2941,16 +3098,17 @@ async function generate(chat,old=null){
     }
     if(!am.content&&!am.reasoning)throw new Error('the model returned an empty answer.');
   }catch(e){
+    const why=effortHint(e.message,effort);
     const drop=()=>{const i=chat.messages.indexOf(am);if(i>=0)chat.messages.splice(i,1,...(old?[old]:[]))};
     if(e.name==='AbortError'){
       if(!am.content&&(old||!am.reasoning))drop();
     }else if(old){
       drop();
-      if(ready)showError('Could not regenerate the answer, so the previous one is kept: '+e.message);
+      if(ready)showError('Could not regenerate the answer, so the previous one is kept: '+why);
     }else{
       // Keep the (empty or partial) reply in history as a red error bubble with
       // a retry button, instead of a dead-end global error bar.
-      am.error=(am.content||am.reasoning)?'Stream interrupted: '+e.message:'Request failed: '+e.message;
+      am.error=(am.content||am.reasoning)?'Stream interrupted: '+why:'Request failed: '+why;
     }
   }finally{
     streaming=false;setStreamingUI(false);aborter=null;streamJob=null;
@@ -3006,7 +3164,7 @@ function renderModelDrop(){
 function openModelDrop(){renderModelDrop();modelDrop.classList.add('open')}
 function closeModelDrop(){modelDrop.classList.remove('open');modelHl=-1}
 // The only place settings.model is committed. Also syncs the field to the real id.
-function pickModel(m){settings.model=m;modelInput.value=m;save();closeModelDrop();renderDocsBar();updateCtxBar()}
+function pickModel(m){settings.model=m;modelInput.value=m;save();closeModelDrop();renderDocsBar();updateCtxBar();updateEffort();probeEffort()}
 modelInput.addEventListener('focus',openModelDrop);
 modelInput.addEventListener('click',()=>{if(!modelDrop.classList.contains('open'))openModelDrop()});
 modelInput.addEventListener('keydown',e=>{
@@ -3023,6 +3181,11 @@ modelInput.addEventListener('keydown',e=>{
   }
 });
 document.addEventListener('click',e=>{if(!e.target.closest('.modelWrap'))closeModelDrop()});
+
+$('#effort').onchange=e=>{
+  const level=e.target.value,chat=activeChat()||newChat();
+  chat.effort=level;save();updateEffort();
+};
 
 /* ---------- settings modal ---------- */
 const settingsPanel=$('#settingsPanel');

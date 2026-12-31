@@ -32,6 +32,7 @@ around it. The app detects automatically which mode it's in — no configuration
 - Enter the server URL (e.g. `http://192.168.1.50:1234/v1`) and go — model list is fetched from `/v1/models`
 - Token streaming (SSE) with a Stop button, a typing indicator and a blinking caret while the answer streams in
 - **Reasoning** shown in a collapsible block (reads `reasoning_content`, fallback `reasoning`)
+- **Reasoning level** next to the model picker, saved for each chat. *Default* sends nothing extra and leaves it to the server. The choices fit the model, see [Reasoning levels](#reasoning-levels). Notebook summaries always use the server's default
 - **Light & dark themes** — follows your OS setting (`prefers-color-scheme`), no toggle needed
 - **Persistent history**: multiple conversations saved in your browser's `localStorage` (new / switch / rename / delete — click a chat to reveal its action icons; deleting asks for confirmation). The chat list is grouped by date (*Today / Yesterday / Last 7 days / Earlier*)
 - **Collapsible chat list**: the menu button in the header hides/shows the sidebar so the conversation gets the full width — on small screens (≤ 760px, e.g. smartphones) it starts hidden by default; your choice is remembered per browser
@@ -235,6 +236,26 @@ guessing and cross-site attacks. It is **not** built for direct exposure to the 
 If a server ever blocks cross-origin requests, set it to allow your browser's origin
 (e.g. llama.cpp: `--cors-origins http://localhost:8000`) or serve this UI from the
 same machine.
+
+### Reasoning levels
+
+ChattyLAN asks the server which levels the model has (llama.cpp, LM Studio, Ollama and Unsloth
+Studio can report them). If the server doesn't say, it goes by the model's name:
+
+| Model | Choices besides *Default* | The model's own default |
+|---|---|---|
+| Qwen3.8 | Off, Low, Medium, Extra high | Extra high |
+| Qwen4 | Off, Low, High, Extra high | High |
+| Gemma 4 | Off, On | not documented |
+| Mistral 5 Nano | Low, High, Max | High |
+| Muse Glimmer 1.5 | Low, Medium, High, Extra high | Extra high |
+| gpt-oss | Low, Medium, High | Medium |
+| any other | Off, Low, Medium, High | |
+
+- Mistral 5 Nano and Muse Glimmer 1.5 have no *Off*, because their model cards don't document one
+- The selector is hidden when the server reports that the model has nothing to set
+- If the server refuses a level, the chat says so. Some servers ignore an unsupported level
+  silently, and then the answer comes with the model's default
 
 ## Data & privacy
 
