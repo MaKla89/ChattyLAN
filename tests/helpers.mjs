@@ -8,9 +8,10 @@ const INDEX_PATH = join(__dirname, '..', 'index.html');
 
 /**
  * Extract a function definition from index.html by name.
- * Works for simple function declarations like `function name(...){...}`
+ * Works for simple function declarations like `function name(...){...}`.
+ * `deps` supplies other functions it calls.
  */
-export function extractFunction(name) {
+export function extractFunction(name, deps = {}) {
   const html = readFileSync(INDEX_PATH, 'utf8');
   const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
   if (!scriptMatch) throw new Error('No script tag found in index.html');
@@ -41,11 +42,12 @@ export function extractFunction(name) {
   const sandbox = {
     ATT: {
       chunkSize: 12000,
-      chunkOverlap: 2000,
+      chunkOverlap: 0,
       docTokenBudget: 30000,
       attTokenBudget: 15000,
       imgTok: 1100,
     },
+    ...deps,
   };
   const func = new Function(...Object.keys(sandbox), `return ${funcDef}`)(...Object.values(sandbox));
   return func;

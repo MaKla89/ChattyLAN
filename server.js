@@ -228,6 +228,17 @@ function json(res,code,obj,headers={}){
   res.writeHead(code,{...headers,'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)});
   res.end(body);
 }
+/* what a notebook summary (or an older version of it) was written from: message count per
+   chat, and which chats were marked priority */
+function cleanCovered(o){
+  const c=o&&o.covered,p=o&&o.coveredPriority;
+  return{
+    covered:c&&typeof c==='object'&&!Array.isArray(c)
+      ?Object.fromEntries(Object.entries(c).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,500))
+      :{},
+    coveredPriority:Array.isArray(p)?p.filter(k=>typeof k==='string'&&k.length<=64).slice(0,500):[]
+  };
+}
 function parseCookies(req){
   const out={};
   for(const part of (req.headers.cookie||'').split(';')){
@@ -374,7 +385,10 @@ const server=http.createServer(async(req,res)=>{
       const u=currentUser(req,res);
       if(!u)return json(res,401,{error:'not logged in'});
       const s=getSession(req);
-      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s?.csrf||null});
+      // sessions created before CSRF tokens existed have none; without one every save
+      // and the logout would be refused until the session expired
+      if(!s.csrf){s.csrf=crypto.randomBytes(32).toString('hex');saveSessions()}
+      return json(res,200,{user:users[u]?users[u].name:u,admin:!!(users[u]&&users[u].admin),csrf:s.csrf});
     }
 
     if(url.pathname==='/api/users'){
@@ -418,6 +432,7 @@ const server=http.createServer(async(req,res)=>{
           title:String((c&&c.title)||'Chat').slice(0,200),
           createdAt:Number.isFinite(c&&c.createdAt)?c.createdAt:0,
           notebookId:typeof c?.notebookId==='string'?c.notebookId.slice(0,64):null,
+          priority:!!(c&&c.priority),
           // pass-1 digest cache for notebook summaries (regenerated when the chat changes)
           digest:typeof c?.digest==='string'?c.digest.slice(0,8000):'',
           digestMsgCount:Number.isFinite(c?.digestMsgCount)?c.digestMsgCount:0,
@@ -456,9 +471,13 @@ const server=http.createServer(async(req,res)=>{
           detail:typeof n?.detail==='string'?n.detail.slice(0,16):'standard',
           summaryDetail:typeof n?.summaryDetail==='string'?n.summaryDetail.slice(0,16):'',
           summaryAt:Number.isFinite(n&&n.summaryAt)?n.summaryAt:0,
-          covered:n&&typeof n.covered==='object'&&n.covered&&!Array.isArray(n.covered)
-            ?Object.fromEntries(Object.entries(n.covered).filter(([k,v])=>k.length<=64&&Number.isFinite(v)).slice(0,500))
-            :{}
+          summaryHistory:Array.isArray(n&&n.summaryHistory)?n.summaryHistory.slice(0,10).map(v=>({
+            summary:typeof v?.summary==='string'?v.summary.slice(0,32000):'',
+            summaryAt:Number.isFinite(v&&v.summaryAt)?v.summaryAt:0,
+            summaryDetail:typeof v?.summaryDetail==='string'?v.summaryDetail.slice(0,16):'',
+            ...cleanCovered(v)
+          })).filter(v=>v.summary):[],
+          ...cleanCovered(n)
         })):[],
         activeId:typeof j.activeId==='string'?j.activeId:null
       };
