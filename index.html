@@ -1929,7 +1929,7 @@ const ATT={
   maxFile:10*1024*1024,
   maxText:2000000,         // chars read per file (~666k tokens); chunking at injection keeps context bounded
   chunkSize:12000,         // chars per chunk (~4k tokens)
-  chunkOverlap:2000,       // chars of overlap between chunks
+  chunkOverlap:0,          // chunks are sent back to back, so any overlap would repeat text to the model
   docTokenBudget:30000,    // max tokens for all conversation docs combined (~90k chars)
   attTokenBudget:15000,    // max tokens for attachments on a single message
   imgMax:1568,imgQ:0.82,   // vision encoders tile at ~28px; 1568px keeps detail without waste
@@ -2198,8 +2198,16 @@ function docBlock(docs){
     +'\n---';
 }
 
+/* chip hint when a document doesn't fit the token budget: documents share it in order,
+   so later ones may be cut or left out entirely */
+function budgetHint(len,remaining){
+  if(len<=remaining)return'';
+  const s=remaining>0?'first '+fmtSize(remaining)+' sent':'not sent';
+  return '<span class="am" style="color:var(--amb)" title="Over the document size limit for one request">'+s+'</span>';
+}
 function renderPendingBar(){
   const bar=$('#pendingBar');bar.innerHTML='';
+  let left=ATT.attTokenBudget*3; // chars, same budget as buildMessages()
   bar.classList.toggle('show',pendingAtts.length>0);
   for(const a of pendingAtts){
     const c=document.createElement('span');c.className='attChip';
@@ -2212,7 +2220,8 @@ function renderPendingBar(){
       const n=document.createElement('span');n.className='an';n.textContent=a.name;n.title=a.name;c.appendChild(n);
       const m=document.createElement('span');m.className='am';m.textContent=a.note||fmtSize(Math.round(a.dataUrl.length*0.75));c.appendChild(m);
     }else{
-      c.innerHTML=svg(ICONS.doc)+'<span class="an" title="'+esc(a.name)+'">'+esc(a.name)+'</span><span class="am">'+fmtSize((a.text||'').length)+(a.note?' \u00b7 '+esc(a.note):'')+'</span>';
+      c.innerHTML=svg(ICONS.doc)+'<span class="an" title="'+esc(a.name)+'">'+esc(a.name)+'</span><span class="am">'+fmtSize((a.text||'').length)+(a.note?' \u00b7 '+esc(a.note):'')+'</span>'+budgetHint((a.text||'').length,left);
+      left=Math.max(0,left-(a.text||'').length);
       if(a.pdfTotal){
         const pg=document.createElement('button');pg.title='Choose which pages to include (currently '+(a.pagesUsed||a.pdfTotal)+' of '+a.pdfTotal+')';
         pg.innerHTML='<span style="font-size:11px">pages\u2026</span>';
@@ -2236,9 +2245,11 @@ function renderDocsBar(){
   const chat=activeChat();
   const docs=chat&&Array.isArray(chat.docs)?chat.docs:[];
   bar.classList.toggle('show',docs.length>0&&view==='chat');
+  let left=ATT.docTokenBudget*3; // chars, same budget as docBlock()
   for(const d of docs){
     const c=document.createElement('span');c.className='attChip';
-    c.innerHTML=svg(ICONS.book)+'<span class="an" title="'+esc(d.name)+'">'+esc(d.name)+'</span><span class="am">'+fmtSize((d.text||'').length)+(d.note?' \u00b7 '+esc(d.note):'')+'</span>';
+    c.innerHTML=svg(ICONS.book)+'<span class="an" title="'+esc(d.name)+'">'+esc(d.name)+'</span><span class="am">'+fmtSize((d.text||'').length)+(d.note?' \u00b7 '+esc(d.note):'')+'</span>'+budgetHint((d.text||'').length,left);
+    left=Math.max(0,left-(d.text||'').length);
     const x=document.createElement('button');x.title='Remove from conversation';x.innerHTML=svg(ICONS.x);
     x.onclick=()=>{const ch=activeChat();if(!ch||!ch.docs)return;ch.docs=ch.docs.filter(y=>y!==d);save();renderDocsBar();updateCtxBar()};
     c.appendChild(x);bar.appendChild(c);
