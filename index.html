@@ -410,6 +410,7 @@ const ICONS={
   branch:'<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   refresh:'<path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>',
   copy:'<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  star:'<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5-5.9-3.2-5.9 3.2 1.2-6.5L2.5 9.4l6.6-.9z"/>',
   check:'<path d="M20 6 9 17l-5-5"/>',
   user:'<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   bot:'<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H9l-4.5 3.5V18A8.5 8.5 0 1 1 21 11.5z"/><circle cx="8.5" cy="11.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="11.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="16.5" cy="11.5" r="1.1" fill="currentColor" stroke="none"/>',
@@ -427,7 +428,7 @@ function svg(inner,cls){return '<svg class="i'+(cls?' '+cls:'')+'" viewBox="0 0 
 
 let settings={baseUrl:'',apiKey:'',model:'',systemPrompt:''};
 let chats=[];
-let notebooks=[];   // {id,title,createdAt,summary,summaryAt,covered:{chatId:msgCount}}
+let notebooks=[];   // {id,title,createdAt,summary,summaryAt,covered:{chatId:msgCount},coveredPriority:[chatId]}
 let activeId=null;
 let activeNotebookId=null;
 let view='chat';    // 'chat' | 'notebook' — what the main pane shows
@@ -927,7 +928,7 @@ function nbTime(n){
 }
 function newNotebook(){
   const n={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'New notebook',
-    createdAt:Date.now(),summary:'',summaryAt:0,covered:{},summaryHistory:[]};
+    createdAt:Date.now(),summary:'',summaryAt:0,covered:{},coveredPriority:[],summaryHistory:[]};
   mutate(()=>{
     notebooks.push(n);nbOpenSet.add(n.id);
     activeNotebookId=n.id;view='notebook';activeId=null;
@@ -944,13 +945,15 @@ function deleteNotebook(id){
   if(activeNotebookId===id){activeNotebookId=null;view='chat';if(!activeChat())activeId=chats[0]?chats[0].id:null}
   save();renderChatList();renderMessages();
 }
-/* chats whose message count differs from what the summary covers (or that it
-   doesn't cover at all) -> the notebook summary is out of date */
+/* was this chat's priority flag different when the summary was written? */
+function priorityChanged(nb,c){return !!c.priority!==(nb.coveredPriority||[]).includes(c.id)}
+/* chats whose message count or priority differs from what the summary covers (or that
+   it doesn't cover at all) -> the notebook summary is out of date */
 function notebookStale(nb){
   let stale=0;
   for(const c of notebookChats(nb.id)){
     const cov=nb.covered&&nb.covered[c.id];
-    if(cov!==c.messages.length)stale++;
+    if(cov!==c.messages.length||priorityChanged(nb,c))stale++;
   }
   return stale;
 }
@@ -1041,12 +1044,18 @@ const PROMPTS={
     'questions. Each conversation is labelled with the dates it took place; keep those dates attached to '+
     'the facts, so later statements can be told apart from earlier ones. Skip greetings and small talk. '+
     'Never invent anything that is not in the material.',
-  summaryUser:(title,blocks,maxWords)=>
+  // header suffix of a priority chat; conflictRule() tells the model what it means
+  priorityMark:' [priority]',
+  conflictRule:hasPriority=>hasPriority
+    ?'when conversations disagree, one marked [priority] wins over one that is not, whatever the dates; otherwise the one with the later dates wins'
+    :'when conversations disagree, the one with the later dates wins',
+  summaryUser:(title,blocks,maxWords,hasPriority)=>
     'Summarise this notebook.\n\nNotebook title: '+title+'\n\n'+blocks+
-    '\n\nThe conversations above are listed oldest first; each shows the dates it took place. '+
+    '\n\nThe conversations above are listed oldest first'+(hasPriority?', with the ones marked [priority] by the user at the end':'')+
+    '; each shows the dates it took place. '+
     'Write ONE coherent summary of what has been going on across these conversations: shared topics, '+
     'decisions made, current state, open questions. Merge overlapping content instead of repeating it per '+
-    'conversation; when conversations disagree, the one with the later dates wins. Keep concrete facts, '+
+    'conversation; '+PROMPTS.conflictRule(hasPriority)+'. Keep concrete facts, '+
     'names and numbers. Maximum '+maxWords+' words. Answer in the language the chats are written in.'
 };
 function nbDetail(nb){return NB_DETAIL[nb&&nb.detail]||NB_DETAIL.standard}
@@ -1212,6 +1221,7 @@ async function generateNotebookSummary(nb){
   };
   try{
     /* ---- pass 1: per-chat digests (only for chats longer than the digest budget) ---- */
+    const used=inner.map(c=>({id:c.id,p:!!c.priority})); // flags as sent, the user may toggle meanwhile
     const blocks=[];
     let digests=0;
     for(let i=0;i<inner.length;i++){
@@ -1219,18 +1229,19 @@ async function generateNotebookSummary(nb){
       const span=spanLabel(chatSpan(c));
       const when=span?'\nWhen this conversation took place: '+span+'. Dates in the transcript are '
         +'exact; keep them attached to the facts they belong to.':'';
+      const head='### Chat: '+c.title+(used[i].p?PROMPTS.priorityMark:'')+when+'\n';
       const raw=nbTranscript(c,srcCap);
-      if(raw.length<=det.digestTok*3*1.5){ blocks.push('### Chat: '+c.title+when+'\n'+raw); continue }
+      if(raw.length<=det.digestTok*3*1.5){ blocks.push(head+raw); continue }
       const cached=c.digest&&c.digestMsgCount===c.messages.length&&c.digestTok===det.digestTok&&
         c.digestSourceCap===srcCap&&c.digestVer===DIGEST_VER;
-      if(cached){ blocks.push('### Chat: '+c.title+when+'\n'+c.digest); continue }
+      if(cached){ blocks.push(head+c.digest); continue }
       summaryStatus='Digesting chat '+(i+1)+' of '+inner.length+': \u201C'+c.title+'\u201D'+(inner.length>1?' (pass 1)':'');
       paint();
       const txt=await nbCompletion([{role:'system',content:PROMPTS.digestSystem},{role:'user',content:PROMPTS.digestUser(c.title,span,raw,Math.max(80,Math.round(det.digestTok*0.75)))}],armIdle,null,abort.signal);
       c.digest=txt.slice(0,8000);c.digestMsgCount=c.messages.length;c.digestTok=det.digestTok;
       c.digestSourceCap=srcCap;c.digestAt=Date.now();c.digestVer=DIGEST_VER;
       digests++;
-      blocks.push('### Chat: '+c.title+when+'\n'+c.digest);
+      blocks.push(head+c.digest);
     }
     /* ---- pass 2: the notebook summary, streamed into the overview ---- */
     summaryStatus=digests?('Composing the summary from '+digests+' digest'+(digests===1?'':'s')+'\u2026'):'Composing the summary\u2026';
@@ -1238,9 +1249,15 @@ async function generateNotebookSummary(nb){
     const sys=PROMPTS.summarySystem;
     /* Oldest conversation first: the blocks arrive in the order they happened, so "the more
        recent one wins" is also the block that comes last — a model reading linearly gets the
-       tie-breaker for free instead of having to infer recency from a title. */
-    const dated=blocks.map((b,i)=>({b,t:chatSpan(inner[i])})).sort((x,y)=>(x.t?x.t.from:0)-(y.t?y.t.from:0));
-    const user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words);
+       tie-breaker for free instead of having to infer recency from a title.
+       Priority chats are placed last so the "later wins" tie-breaker favors them. */
+    const dated=blocks.map((b,i)=>({b,t:chatSpan(inner[i]),p:used[i].p}))
+      .sort((x,y)=>{
+        if(x.p!==y.p)return x.p?1:-1; // non-priority first, priority last
+        return (x.t?x.t.from:0)-(y.t?y.t.from:0);
+      });
+    const hasPriority=dated.some(x=>x.p);
+    const user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words,hasPriority);
     summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
     // Save the current summary to history before replacing it
     if(nb.summary){
@@ -1258,6 +1275,7 @@ async function generateNotebookSummary(nb){
     nb.summaryAt=Date.now();
     nb.covered={};
     for(const c of inner)nb.covered[c.id]=c.messages.length;
+    nb.coveredPriority=used.filter(x=>x.p).map(x=>x.id);
     clearError();
   }catch(e){
     showError('Could not update the notebook summary: '+(e.name==='AbortError'?'no model response \u2014 timed out while waiting. The model may still be loading, or a chat is too long for this model\u2019s context. The previous summary is kept; digests already computed are cached and reused.':e.message));
@@ -1821,11 +1839,23 @@ function renderNotebookOverview(){
     const row=document.createElement('div');row.className='nbChatRow';
     const t=document.createElement('span');t.className='t';t.textContent=c.title;
     row.appendChild(t);
+    // Priority toggle: priority chats win when summaries disagree
+    const pri=document.createElement('button');pri.type='button';pri.className='micon';
+    pri.title=c.priority?'Priority chat (wins conflicts) \u2014 click to remove priority':'Mark as priority (wins conflicts)';
+    pri.innerHTML=c.priority?svg(ICONS.star).replace('fill="none"','fill="currentColor"'):svg(ICONS.star);
+    pri.setAttribute('aria-pressed',String(!!c.priority));
+    if(c.priority)pri.style.color='var(--accent)';
+    pri.onclick=e=>{
+      e.stopPropagation();
+      mutate(()=>{c.priority=!c.priority},renderChatList,renderMessages); // the sidebar shows staleness too
+    };
+    row.appendChild(pri);
     const cov=nb.covered&&nb.covered[c.id];
     const badge=document.createElement('span');
     if(!nb.summary){badge.className='nbBadge fresh';badge.textContent=c.messages.length+' msg'}
     else if(cov===undefined){badge.className='nbBadge stale';badge.textContent='not in summary'}
     else if(cov!==c.messages.length){badge.className='nbBadge stale';badge.textContent='changed since summary'}
+    else if(priorityChanged(nb,c)){badge.className='nbBadge stale';badge.textContent='priority changed'}
     else{badge.className='nbBadge fresh';badge.textContent='in summary'}
     row.appendChild(badge);
     const mv=document.createElement('button');mv.type='button';mv.className='micon';mv.title='Move to another notebook';
