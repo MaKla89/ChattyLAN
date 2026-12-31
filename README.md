@@ -67,7 +67,7 @@ browser's `localStorage`.
 Everything works from the single file except **PDF attachments**, which lazy-load the
 `vendor/pdf.js` files that ship next to `index.html` — if you keep only the HTML file,
 text and image attachments still work and PDFs show a hint to convert them first
-(`pdftotext file.pdf`).
+(`pdftotext file.pdf`). The font also comes from `vendor/`; without it, your system font is used.
 
 ## Mode 2 — login & multi-user (Docker / NAS)
 

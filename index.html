@@ -415,7 +415,7 @@ const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active'
 
 /* shown in the sidebar and on the login screen; lives here because a lone index.html and the
    Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
-const APP_VERSION='1.7.1';
+const APP_VERSION='1.8.0';
 document.querySelectorAll('.appVersion').forEach(el=>{el.textContent='ChattyLAN v'+APP_VERSION});
 
 /* ---------- inline SVG icons (emoji render inconsistently across OSes and can't be styled) ---------- */

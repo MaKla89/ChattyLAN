@@ -3,6 +3,21 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## v1.8.0 — New look
+
+A visual update only. Accounts, sessions, chats and settings carry over, and nothing has to be
+changed when updating.
+
+- **New design** in the style of Blutbild-Buddy, in the dark and the light theme: flat surfaces,
+  outlined fields and orange as the only accent colour, used for controls. Gradients, glows and
+  avatars are gone
+- The Geist font ships with the app in `vendor/` (SIL Open Font License), so nothing is loaded
+  from the internet. A lone `index.html` uses the system font
+- Larger text, buttons and fields
+- Links in answers are readable in the dark theme
+- The arrow of an open notebook in the sidebar now points down
+- The notebook page fits the width of a phone
+
 ## v1.7.1 — Security hardening for LAN and VPN use
 
 Accounts, sessions and chats carry over; nothing has to be changed when updating. To also get
