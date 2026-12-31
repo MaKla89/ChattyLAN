@@ -55,7 +55,7 @@ test('a session without a CSRF token gets one, and can save and log out', async 
   const summaryHistory = [{ summary: 'older version', summaryAt: 5, summaryDetail: 'Standard', covered: { c: 3 }, coveredPriority: ['c'] }];
   const saved = await call('/api/data', 'PUT', h, {
     baseRev: 0,
-    chats: [{ id: 'c', priority: true, docs: [{ name: 'a.pdf', text: 'text', range: '2-5' }] }],
+    chats: [{ id: 'c', priority: true, effort: 'xhigh', docs: [{ name: 'a.pdf', text: 'text', range: '2-5' }] }],
     notebooks: [{ id: 'n', summary: 'now', summaryHistory, coveredPriority: ['c'] }],
   });
   assert.equal(saved.status, 200);
@@ -63,6 +63,7 @@ test('a session without a CSRF token gets one, and can save and log out', async 
   assert.deepEqual(data.notebooks[0].summaryHistory, summaryHistory);
   assert.deepEqual(data.notebooks[0].coveredPriority, ['c']);
   assert.equal(data.chats[0].priority, true);
+  assert.equal(data.chats[0].effort, 'xhigh');
   assert.equal(data.chats[0].docs[0].range, '2-5');
 
   assert.equal((await call('/api/logout', 'POST', h)).status, 200);
