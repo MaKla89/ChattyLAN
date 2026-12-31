@@ -1211,8 +1211,14 @@ async function generateNotebookSummary(nb){
     });
   };
   try{
+    /* ---- detect what changed since the last summary ---- */
+    const prevCovered=nb.covered||{};
+    const changedChats=inner.filter(c=>prevCovered[c.id]!==c.messages.length);
+    const isIncremental=!!nb.summary&&changedChats.length>0&&changedChats.length<inner.length;
+
     /* ---- pass 1: per-chat digests (only for chats longer than the digest budget) ---- */
     const blocks=[];
+    const changedBlocks=[];
     let digests=0;
     for(let i=0;i<inner.length;i++){
       const c=inner[i];
@@ -1220,17 +1226,31 @@ async function generateNotebookSummary(nb){
       const when=span?'\nWhen this conversation took place: '+span+'. Dates in the transcript are '
         +'exact; keep them attached to the facts they belong to.':'';
       const raw=nbTranscript(c,srcCap);
-      if(raw.length<=det.digestTok*3*1.5){ blocks.push('### Chat: '+c.title+when+'\n'+raw); continue }
+      const blockText='### Chat: '+c.title+when+'\n';
+      const isChanged=changedChats.includes(c);
+      if(raw.length<=det.digestTok*3*1.5){
+        const block=blockText+raw;
+        blocks.push(block);
+        if(isChanged)changedBlocks.push(block);
+        continue;
+      }
       const cached=c.digest&&c.digestMsgCount===c.messages.length&&c.digestTok===det.digestTok&&
         c.digestSourceCap===srcCap&&c.digestVer===DIGEST_VER;
-      if(cached){ blocks.push('### Chat: '+c.title+when+'\n'+c.digest); continue }
+      if(cached){
+        const block=blockText+c.digest;
+        blocks.push(block);
+        if(isChanged)changedBlocks.push(block);
+        continue;
+      }
       summaryStatus='Digesting chat '+(i+1)+' of '+inner.length+': \u201C'+c.title+'\u201D'+(inner.length>1?' (pass 1)':'');
       paint();
       const txt=await nbCompletion([{role:'system',content:PROMPTS.digestSystem},{role:'user',content:PROMPTS.digestUser(c.title,span,raw,Math.max(80,Math.round(det.digestTok*0.75)))}],armIdle,null,abort.signal);
       c.digest=txt.slice(0,8000);c.digestMsgCount=c.messages.length;c.digestTok=det.digestTok;
       c.digestSourceCap=srcCap;c.digestAt=Date.now();c.digestVer=DIGEST_VER;
       digests++;
-      blocks.push('### Chat: '+c.title+when+'\n'+c.digest);
+      const block=blockText+c.digest;
+      blocks.push(block);
+      if(isChanged)changedBlocks.push(block);
     }
     /* ---- pass 2: the notebook summary, streamed into the overview ---- */
     summaryStatus=digests?('Composing the summary from '+digests+' digest'+(digests===1?'':'s')+'\u2026'):'Composing the summary\u2026';
@@ -1240,7 +1260,23 @@ async function generateNotebookSummary(nb){
        recent one wins" is also the block that comes last — a model reading linearly gets the
        tie-breaker for free instead of having to infer recency from a title. */
     const dated=blocks.map((b,i)=>({b,t:chatSpan(inner[i])})).sort((x,y)=>(x.t?x.t.from:0)-(y.t?y.t.from:0));
-    const user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words);
+    let user;
+    if(isIncremental){
+      // Incremental: send previous summary + only changed blocks
+      const changedDated=changedBlocks.map(b=>{
+        const idx=blocks.indexOf(b);
+        return{b,t:chatSpan(inner[idx])};
+      }).sort((x,y)=>(x.t?x.t.from:0)-(y.t?y.t.from:0));
+      user='Update this notebook summary based on the changed conversations below.\n\n'
+        +'Previous summary:\n'+nb.summary+'\n\n'
+        +'Changed conversations (oldest first):\n\n'+changedDated.map(x=>x.b).join('\n\n')+'\n\n'
+        +'Incorporate the changes from the updated conversations into the previous summary. '
+        +'Keep everything that is still accurate, update what changed, and remove what is no longer relevant. '
+        +'When conversations disagree, the one with the later dates wins. '
+        +'Maximum '+det.words+' words. Answer in the language the chats are written in.';
+    }else{
+      user=PROMPTS.summaryUser(nb.title,dated.map(x=>x.b).join('\n\n'),det.words);
+    }
     summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
     // Save the current summary to history before replacing it
     if(nb.summary){
