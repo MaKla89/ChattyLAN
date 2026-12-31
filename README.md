@@ -84,8 +84,18 @@ To update to the newest release (`latest`):
 docker compose pull && docker compose up -d
 ```
 
-To build from source instead, uncomment `build: .` in `docker-compose.yml` and run
-`docker compose up -d --build`.
+To test local changes, build the image from this folder with the self-contained
+`compose.build.yaml`:
+
+```sh
+docker compose -f compose.build.yaml up -d --build
+# → open http://<this-machine>:8081
+```
+
+It uses its own container, port (8081) and data folder (`./data-build`), so it can run
+next to a deployed copy without touching its chats. Under the same hostname the two share
+the login cookie, so signing in to one signs you out of the other; use a private window
+to keep both open.
 
 On a **Synology** NAS: *Container Manager → Project → Add*, point it at this folder
 (it picks up `docker-compose.yml` automatically). The image is plain `node:alpine`,

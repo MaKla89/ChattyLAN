@@ -24,8 +24,10 @@ security token that the old page doesn't send, so an old tab can't save to the s
   429, honouring `Retry-After`
 - **Docker image**: every release is published to `ghcr.io/makla89/chattylan` for amd64 and
   arm64, and `docker-compose.yml` now uses it. Take over the new compose file once, then update
-  with `docker compose pull && docker compose up -d`. Building from source still works, see the
-  README. Data in `./data` is kept
+  with `docker compose pull && docker compose up -d`. Data in `./data` is kept
+- **`compose.build.yaml`** builds the image from the folder instead, for testing changes. It has
+  its own container, port (8081) and data folder (`./data-build`), so it can run next to a
+  deployed copy: `docker compose -f compose.build.yaml up -d --build`
 - Mode 2 security: CSRF tokens on saving and logout, and per-IP rate limits (per minute: 10
   login/registration, 60 data and 120 other API requests). Behind a reverse proxy all users
   share one IP and therefore one limit
