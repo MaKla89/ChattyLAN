@@ -438,7 +438,7 @@ const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active'
 
 /* shown in the sidebar and on the login screen; lives here because a lone index.html and the
    Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
-const APP_VERSION='1.9.0';
+const APP_VERSION='1.9.1';
 document.querySelectorAll('.appVersion').forEach(el=>{el.textContent='ChattyLAN v'+APP_VERSION});
 
 /* ---------- inline SVG icons (emoji render inconsistently across OSes and can't be styled) ---------- */
@@ -1315,9 +1315,15 @@ function md(src){
     if(/^\d/.test(x)&&/\s/.test(x)&&!/[\\=^_{}()\[\]]/.test(x))return m;
     return pushMath(x);
   });
+  // Italics open only after a space, bracket, quote, dash or tag, and never next to a space
+  // inside, so 2 * 3 * 4, /*.js and snake_case stay as they are. A match that would overlap
+  // a <strong> instead of containing it is left alone.
+  const em=(m,pre,c)=>c.split('<strong>').length===c.split('</strong>').length?pre+'<em>'+c+'</em>':m;
   const inline=x=>x
-    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
-    .replace(/(^|[\s(])\*([^*\n]+)\*/g,'$1<em>$2</em>')
+    // bold may contain *italics* (also right at its start or end: **a *b***) and a lone " * "
+    .replace(/\*\*((?:[^*]|\*[^\s*](?:[^*\n]*[^\s*])?\*|(?<=\s)\*(?=\s))+)\*\*/g,'<strong>$1</strong>')
+    .replace(/(^|[\s(\[>"'„“”‚‘’«»‹›–—]|&quot;)\*([^\s*](?:[^*\n]*[^\s*])?)\*/g,em)
+    .replace(/(^|[\s(\[>"'„“”‚‘’«»‹›–—]|&quot;)_([^\s_{](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_{])/gu,em)
     // plain-text scripts like 2^{10} or H_{2}O (outside math) — braced form only, so
     // bare ^ or _ in regex-ish prose is left alone
     .replace(/\^\{([^{}]+)\}/g,(m,s)=>convScript(s,SUP)||m)

@@ -3,6 +3,16 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
+## v1.9.1 — Bold and italics in replies
+
+Accounts, chats and settings carry over, and nothing has to be changed when updating. Reload pages
+that are still open.
+
+- **Bold text that contains italics is shown correctly**, for example `**Mervyn Peake – *Gormenghast***`.
+  Before, the outer `**` stayed visible. Replies in existing chats are fixed too
+- `_Italics_` with underscores work, and so do italics right after a quote, dash or bracket
+- Calculations such as `2 * 3 * 4` no longer turn partly italic
+
 ## v1.9.0 — Reasoning level
 
 Accounts, chats and settings carry over, and nothing has to be changed when updating. Reload pages
