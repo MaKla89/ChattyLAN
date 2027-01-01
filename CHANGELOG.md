@@ -3,7 +3,7 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
-## v1.9.1 — Bold and italics in replies
+## v1.9.1 — Formatting in replies
 
 Accounts, chats and settings carry over, and nothing has to be changed when updating. Reload pages
 that are still open.
@@ -12,6 +12,9 @@ that are still open.
   Before, the outer `**` stayed visible. Replies in existing chats are fixed too
 - `_Italics_` with underscores work, and so do italics right after a quote, dash or bracket
 - Calculations such as `2 * 3 * 4` no longer turn partly italic
+- **Indented sub-lists are shown as lists**, and code blocks, tables and paragraphs inside a list
+  item stay with it
+- **Numbered lists keep counting** when there are blank lines or other text between the items
 
 ## v1.9.0 — Reasoning level
 
