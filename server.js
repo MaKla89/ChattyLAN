@@ -296,7 +296,8 @@ function cleanSettings(s){
     baseUrl:typeof s?.baseUrl==='string'?s.baseUrl.slice(0,512):'',
     apiKey:typeof s?.apiKey==='string'?s.apiKey.slice(0,512):'',
     model:typeof s?.model==='string'?s.model.slice(0,256):'',
-    systemPrompt:typeof s?.systemPrompt==='string'?s.systemPrompt.slice(0,200000):''
+    systemPrompt:typeof s?.systemPrompt==='string'?s.systemPrompt.slice(0,200000):'',
+    contextTokens:Number.isInteger(s?.contextTokens)&&s.contextTokens>=1024&&s.contextTokens<=1e8?s.contextTokens:0 // 0 = not set
   };
 }
 function cleanChat(c){
