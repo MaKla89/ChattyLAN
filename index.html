@@ -388,6 +388,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <label>Server URL<input id="baseUrl" placeholder="http://192.168.1.50:1234/v1" spellcheck="false"/></label>
     <label>API key<input id="apiKey" type="password" placeholder="API key (opt.)"/></label>
     <label>System prompt<input id="sysPrompt" placeholder="system prompt (opt.)"/></label>
+    <label title="How many tokens the model can take in at once. Used only for models whose size the server doesn’t report.">Context size in tokens, if the server doesn’t report it<input id="ctxSize" type="number" min="1024" step="1" inputmode="numeric" placeholder="e.g. 32768 (opt.)"/></label>
   </div>
 </div>
 <div id="pwPanel" role="dialog" aria-modal="true" aria-label="Change password">
@@ -439,7 +440,7 @@ const LS={settings:'chatty.settings',chats:'chatty.chats',active:'chatty.active'
 
 /* shown in the sidebar and on the login screen; lives here because a lone index.html and the
    Docker image both come without package.json. Keep the two in step (tests/version.test.mjs) */
-const APP_VERSION='1.9.1';
+const APP_VERSION='1.10.0';
 document.querySelectorAll('.appVersion').forEach(el=>{el.textContent='ChattyLAN v'+APP_VERSION});
 
 /* ---------- inline SVG icons (emoji render inconsistently across OSes and can't be styled) ---------- */
@@ -466,7 +467,7 @@ const ICONS={
 };
 function svg(inner,cls){return '<svg class="i'+(cls?' '+cls:'')+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+inner+'</svg>'}
 
-let settings={baseUrl:'',apiKey:'',model:'',systemPrompt:''};
+let settings={baseUrl:'',apiKey:'',model:'',systemPrompt:'',contextTokens:0};
 let chats=[];
 let notebooks=[];   // {id,title,createdAt,summary,summaryAt,covered:{chatId:msgCount},coveredPriority:[chatId]}
 let activeId=null;
@@ -505,7 +506,8 @@ const MAX_SAVE=24*1024*1024; // same limit as MAX_BODY in server.js
 let synced={chats:new Map(),notebooks:new Map(),settings:{}};
 let lsSeen={};         // raw localStorage values that `synced` stands for
 function load(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch{return d}}
-const cleanSettings=s=>({baseUrl:s?.baseUrl||'',apiKey:s?.apiKey||'',model:s?.model||'',systemPrompt:s?.systemPrompt||''});
+const cleanContext=v=>{const n=Math.floor(+v);return n>=1024&&n<=1e8?n:0}; // 0: not set
+const cleanSettings=s=>({baseUrl:s?.baseUrl||'',apiKey:s?.apiKey||'',model:s?.model||'',systemPrompt:s?.systemPrompt||'',contextTokens:cleanContext(s?.contextTokens)});
 
 /* ---------- merging ----------
    Every save replaces the whole stored state, so it has to include what another device or tab
@@ -801,6 +803,7 @@ function bindValues(){
   $('#model').value=settings.model||'';
   $('#apiKey').value=settings.apiKey||'';
   $('#sysPrompt').value=settings.systemPrompt||'';
+  $('#ctxSize').value=settings.contextTokens||'';
   updateEffort();probeEffort();
 }
 
@@ -1052,7 +1055,7 @@ let modelTimer=null;
    only report the length of the model in memory; what is sent must not change with that. */
 const ctxSeen=new Map();
 const ctxKey=id=>normalizeBase(settings.baseUrl)+'\n'+(id||'').toLowerCase(); // tolerate case drift
-function modelLimit(){return ctxSeen.get(ctxKey(settings.model))||null}
+function modelLimit(){return ctxSeen.get(ctxKey(settings.model))||settings.contextTokens||null}
 async function fetchModels(){
   const base=normalizeBase(settings.baseUrl);
   models=[];
@@ -1065,7 +1068,7 @@ async function fetchModels(){
     for(const m of models)if(m.ctx)ctxSeen.set(ctxKey(m.id),m.ctx);
     serverHint=serverFromList(j.data||[]);
     for(const m of j.data||[]){const said=effortFromList(m);if(said)effortSeen.set(ctxKey(m.id),said)}
-    probeEffort();
+    probeEffort().then(probeCtx);
     setStatus('ok',models.length+' model'+(models.length===1?'':'s'));
   }catch(e){setStatus('err',e.message)}
   if(modelDrop.classList.contains('open'))renderModelDrop();
@@ -1135,9 +1138,23 @@ function effortFromLlama(props,docs){
   if(tpl.includes('enable_thinking')&&!tpl.includes('reasoning_effort'))return{levels:['off','on']};
   return tpl&&!tpl.includes('reasoning_effort')?{levels:[]}:null;
 }
-function effortFromLmStudio(j,model){
+function lmStudioModel(j,model){
   const id=model.toLowerCase(),is=x=>String(x||'').toLowerCase()===id;
-  const m=j.models.find(m=>is(m.key)||(m.variants||[]).some(is)||(m.loaded_instances||[]).some(i=>is(i.id)));
+  return j.models.find(m=>is(m.key)||(m.variants||[]).some(is)||(m.loaded_instances||[]).some(i=>is(i.id)));
+}
+/* The length the model was loaded with. Its maximum doesn't count: it is often loaded with less. */
+function ctxFromLmStudio(j,model){
+  const loaded=lmStudioModel(j,model)?.loaded_instances||[],own=loaded.filter(i=>String(i.id).toLowerCase()===model.toLowerCase());
+  const n=(own.length?own:loaded).map(i=>i.config&&i.config.context_length).filter(n=>n>0);
+  return n.length?Math.min(...n):null;
+}
+function ctxFromOllama(j,model){
+  const name=x=>{x=String(x||'').toLowerCase();return /:[^/]*$/.test(x)?x:x+':latest'};
+  const m=j.models.find(m=>name(m.model||m.name)===name(model));
+  return m&&m.context_length>0?m.context_length:null;
+}
+function effortFromLmStudio(j,model){
+  const m=lmStudioModel(j,model);
   const c=m&&m.capabilities&&m.capabilities.reasoning;
   return c&&Array.isArray(c.allowed_options)?{levels:effortList(c.allowed_options),def:effortName(c.default)}:null;
 }
@@ -1185,25 +1202,49 @@ const EFFORT_PROBES={
   async basalt(){return null}, // these two say it in /v1/models, or not at all
   async unsloth(){return null}
 };
+/* The context length, from servers that don't put it in the list of models */
+const CTX_PROBES={
+  async llama(root,model){
+    const j=await getJSON(root+'/props?model='+encodeURIComponent(model)+'&autoload=false');
+    return j&&j.default_generation_settings&&j.default_generation_settings.n_ctx;
+  },
+  async lmstudio(root,model){
+    const j=await getJSON(root+'/api/v1/models');
+    return j&&Array.isArray(j.models)?ctxFromLmStudio(j,model):null;
+  },
+  async ollama(root,model){
+    const j=await getJSON(root+'/api/ps');
+    return j&&Array.isArray(j.models)?ctxFromOllama(j,model):null;
+  }
+};
+/* Runs again after every answer: LM Studio and Ollama only know it once the model is loaded,
+   and it can be loaded with another length the next time. */
+async function probeCtx(){
+  const base=normalizeBase(settings.baseUrl),model=settings.model,key=ctxKey(model),probe=CTX_PROBES[serverKinds.get(kindKey())];
+  if(!base||!model||!probe||models.find(m=>ctxKey(m.id)===key)?.ctx)return;
+  const n=await probe(base.replace(/\/v\d+$/,''),model);
+  if(!(n>0)||ctxSeen.get(key)===n)return;
+  ctxSeen.set(key,n);
+  renderDocsBar();updateCtxBar();
+}
 const kindKey=()=>normalizeBase(settings.baseUrl)+'\n'+settings.apiKey;
+async function getJSON(url,opts){
+  try{
+    const res=await fetch(url,{headers:authHeaders(),signal:AbortSignal.timeout?.(5000),...opts});
+    const j=res.ok?await res.json():null;
+    return j&&typeof j==='object'?j:null;
+  }catch{return null}
+}
 async function probeEffort(){
   const base=normalizeBase(settings.baseUrl),model=settings.model,key=ctxKey(model),kk=kindKey();
   if(serverHint)serverKinds.set(kk,serverHint);
   if(!base||!model||!models.length||effortSeen.has(key)||effortBusy.has(key)||serverKinds.get(kk)===null)return;
   effortBusy.add(key);
-  const headers=authHeaders();
-  const get=async(url,opts)=>{
-    try{
-      const res=await fetch(url,{headers,signal:AbortSignal.timeout?.(5000),...opts});
-      const j=res.ok?await res.json():null;
-      return j&&typeof j==='object'?j:null;
-    }catch{return null}
-  };
   const known=serverKinds.get(kk);
   const kinds=known||serverHint?[known||serverHint]:['llama','lmstudio','ollama'];
   let kind=known||null;
   for(const k of kinds){
-    const info=await EFFORT_PROBES[k](get,base.replace(/\/v\d+$/,''),base,model);
+    const info=await EFFORT_PROBES[k](getJSON,base.replace(/\/v\d+$/,''),base,model);
     if(info===undefined)continue;
     kind=k;
     if(info)effortSeen.set(key,info);
@@ -1660,10 +1701,25 @@ function nbDetail(nb){return NB_DETAIL[nb&&nb.detail]||NB_DETAIL.standard}
    and instructions, otherwise long chats simply fail on small-context models */
 function nbSourceCap(det){
   let cap=det.sourceTok;
-  let m=models.find(x=>x.id===settings.model);
-  if(!m)m=models.find(x=>x.id.toLowerCase()===(settings.model||'').toLowerCase());
-  if(m&&m.ctx)cap=Math.min(cap,Math.floor(m.ctx*0.6));
+  const ctx=modelLimit();
+  if(ctx)cap=Math.min(cap,Math.floor(ctx*0.6));
   return Math.max(1500,cap);
+}
+/* Pass 2 has the same window for the chats and the summary so far. What doesn't fit goes into
+   another round, which updates the summary of the round before. */
+function summaryRoom(summary){
+  return Math.max(500,Math.floor((modelLimit()||ATT.docTokenBudget)*0.6)-estTokens(summary));
+}
+/* as many blocks from `start` on as fit into `room` tokens, at least one */
+function takeBlocks(blocks,start,room){
+  let end=start,text='';
+  while(end<blocks.length){
+    const next=text+(text?'\n\n':'')+blocks[end];
+    if(text&&estTokens(next)>room)break;
+    text=next;end++;
+  }
+  if(estTokens(text)>room)text=text.slice(0,room*3)+'\n[truncated]'; // one block alone is too long
+  return{text,end};
 }
 /* ---------- message timestamps ----------
    Every message carries an absolute epoch-ms `ts`, so the model can reason about WHEN
@@ -1768,7 +1824,18 @@ async function nbCompletion(messages,armIdle,onDelta,signal){
   }
   const reader=res.body.getReader();
   const dec=new TextDecoder();
-  let buf='',text='';
+  let buf='',text='',ended=false,cut=false;
+  const read=line=>{
+    line=line.trim();
+    if(!line.startsWith('data:'))return;
+    const data=line.slice(5).trim();
+    if(data==='[DONE]'){ended=true;return}
+    let j;try{j=JSON.parse(data)}catch{return}
+    if(j.error)throw new Error(typeof j.error==='string'?j.error:j.error.message||'the server reported an error');
+    const choice=(j.choices&&j.choices[0])||{};
+    if(choice.finish_reason){ended=true;cut=choice.finish_reason==='length'}
+    if(choice.delta&&choice.delta.content){text+=choice.delta.content;if(onDelta)onDelta(text)}
+  };
   while(true){
     const {done,value}=await reader.read();
     if(done)break;
@@ -1776,17 +1843,16 @@ async function nbCompletion(messages,armIdle,onDelta,signal){
     buf+=dec.decode(value,{stream:true});
     let i;
     while((i=buf.indexOf('\n'))>=0){
-      const line=buf.slice(0,i).trim();
+      const line=buf.slice(0,i);
       buf=buf.slice(i+1);
-      if(!line.startsWith('data:'))continue;
-      const data=line.slice(5).trim();
-      if(data==='[DONE]')continue;
-      let j;try{j=JSON.parse(data)}catch{continue}
-      const delta=(j.choices&&j.choices[0]&&j.choices[0].delta)||{};
-      if(delta.content){text+=delta.content;if(onDelta)onDelta(text)}
+      read(line);
     }
   }
+  read(buf); // the last line may have no line break
+  // A part of a summary must not replace a complete one, nor be kept as a digest
+  if(cut)throw new Error('the answer was cut off at the length limit of the model or server. Choose a lower detail level or a model with a larger context.');
   if(!text.trim())throw new Error('The model returned an empty answer.');
+  if(!ended)throw new Error('the connection ended before the answer was complete.');
   return text.trim();
 }
 /* bump when the digest prompt or transcript format changes, so cached digests
@@ -1861,12 +1927,19 @@ async function generateNotebookSummary(nb){
         if(x.p!==y.p)return x.p?1:-1; // non-priority first, priority last
         return (x.t?x.t.from:0)-(y.t?y.t.from:0);
       });
-    const hasPriority=dated.some(x=>x.p);
-    const material=dated.map(x=>x.b).join('\n\n');
-    const user=incremental
-      ?PROMPTS.summaryUpdateUser(nb.title,nb.summary,material,det.words,hasPriority)
-      :PROMPTS.summaryUser(nb.title,material,det.words,hasPriority);
-    summaryStream=await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,t=>{summaryStream=t;paint()},abort.signal);
+    let text=incremental?nb.summary:'';
+    for(let at=0;at<dated.length;){
+      const {text:material,end}=takeBlocks(dated.map(x=>x.b),at,summaryRoom(text));
+      const hasPriority=dated.slice(at,end).some(x=>x.p),last=end===dated.length;
+      if(at||!last){summaryStatus='Composing the summary: chats '+(at+1)+'\u2013'+end+' of '+dated.length+'\u2026';paint()}
+      const user=text
+        ?PROMPTS.summaryUpdateUser(nb.title,text,material,det.words,hasPriority)
+        :PROMPTS.summaryUser(nb.title,material,det.words,hasPriority);
+      // only the last round is the summary, so only that one is shown while it is written
+      text=(await nbCompletion([{role:'system',content:sys},{role:'user',content:user}],armIdle,last?t=>{summaryStream=t;paint()}:null,abort.signal))
+        .slice(0,Math.min(NB_SUMMARY_CAP,det.cap));
+      at=end;
+    }
     if(!notebooks.includes(nb))throw new Error('the notebook was deleted.');
     // Save the current summary to history before replacing it
     if(nb.summary){
@@ -1875,7 +1948,7 @@ async function generateNotebookSummary(nb){
       // Keep at most 10 versions
       if(nb.summaryHistory.length>10)nb.summaryHistory=nb.summaryHistory.slice(0,10);
     }
-    nb.summary=summaryStream.trim().slice(0,Math.min(NB_SUMMARY_CAP,det.cap));
+    nb.summary=text;
     nb.summaryDetail=det.label;
     nb.summaryAt=startedAt; // what was written later counts as a change
     nb.covered=counts;
@@ -2051,9 +2124,11 @@ function importChat(file){
 }
 
 /* ---------- context usage ---------- */
+/* Each server has its own name for it: n_ctx is llama.cpp, max_model_len is vLLM. n_ctx_train is
+   left out, because the model is often loaded with less than it was trained for. */
 function modelCtx(m){
-  const c=(m.meta&&typeof m.meta.context_length==='number')?m.meta.context_length:(typeof m.context_length==='number'?m.context_length:NaN);
-  return Number.isFinite(c)&&c>0?c:null;
+  const meta=m.meta||{};
+  return [meta.context_length,m.context_length,meta.n_ctx,m.max_model_len].find(c=>Number.isFinite(c)&&c>0)||null;
 }
 /* chars/3: a better fit for dense tokenizers (Qwen & co.) than the classic /4 */
 function estTokens(s){return Math.ceil((s||'').length/3)}
@@ -2147,13 +2222,16 @@ function updateCtxBar(){
 
 function buildMessages(chat){
   const out=[];
-  if(settings.systemPrompt.trim())out.push({role:'system',content:settings.systemPrompt.trim()});
+  // One system message: some chat templates (Qwen3.5) refuse a second one
+  const system=[];
+  if(settings.systemPrompt.trim())system.push(settings.systemPrompt.trim());
   const nb=chat.notebookId?notebooks.find(n=>n.id===chat.notebookId):null;
   if(nb&&nb.summary){
     const when=nb.summaryAt?new Date(nb.summaryAt).toLocaleDateString():'unknown date';
-    out.push({role:'system',content:PROMPTS.notebookInjection(nb.title,when,fmtDate(Date.now()),nb.summary)});
+    system.push(PROMPTS.notebookInjection(nb.title,when,fmtDate(Date.now()),nb.summary));
   }
-  if(chat.docs&&chat.docs.length)out.push({role:'system',content:docBlock(chat.docs,docBudget(chat))});
+  if(chat.docs&&chat.docs.length)system.push(docBlock(chat.docs,docBudget(chat)));
+  if(system.length)out.push({role:'system',content:system.join('\n\n')});
   /* date markers on the first message of each new day: the model gets the temporal
      shape of the conversation for ~0 tokens when everything happened today */
   const marks=dayMarks(msgTimes(chat,false));
@@ -2905,7 +2983,7 @@ function docParts(docs,budgetChars){
 function docCutHelp(part){
   return (part.total?'Choose the pages you need with \u201Cpages\u2026\u201D, remove other documents':'Remove other documents, split this one')+
     (modelLimit()?' or use a model with a larger context.'
-      :', or use a server that reports the context length of the model. It is unknown here, so documents are limited to about '+fmtTok(ATT.docTokenBudget)+' tokens.');
+      :', or enter the context size in the server settings. The server doesn\u2019t report it, so documents are limited to about '+fmtTok(ATT.docTokenBudget)+' tokens.');
 }
 function docBlock(docs,budgetChars){
   const parts=docParts(docs,budgetChars).map(p=>{
@@ -3197,6 +3275,9 @@ bind('#baseUrl','baseUrl',scheduleModels);
 // pickModel() (dropdown click / Enter) is the only thing that sets settings.model.
 bind('#apiKey','apiKey',scheduleModels);
 bind('#sysPrompt','systemPrompt',updateCtxBar);
+$('#ctxSize').value=settings.contextTokens||'';
+$('#ctxSize').addEventListener('input',e=>{settings.contextTokens=cleanContext(e.target.value);save();renderDocsBar();updateCtxBar()});
+$('#ctxSize').addEventListener('change',e=>{e.target.value=settings.contextTokens||''}); // show what counts
 
 /* ---------- model dropdown (custom: native datalist won't open when value matches an option) ---------- */
 const modelInput=$('#model'),modelDrop=$('#modelDrop');
@@ -3221,7 +3302,7 @@ function renderModelDrop(){
 function openModelDrop(){renderModelDrop();modelDrop.classList.add('open')}
 function closeModelDrop(){modelDrop.classList.remove('open');modelHl=-1}
 // The only place settings.model is committed. Also syncs the field to the real id.
-function pickModel(m){settings.model=m;modelInput.value=m;save();closeModelDrop();renderDocsBar();updateCtxBar();updateEffort();probeEffort()}
+function pickModel(m){settings.model=m;modelInput.value=m;save();closeModelDrop();renderDocsBar();updateCtxBar();updateEffort();probeEffort().then(probeCtx)}
 modelInput.addEventListener('focus',openModelDrop);
 modelInput.addEventListener('click',()=>{if(!modelDrop.classList.contains('open'))openModelDrop()});
 modelInput.addEventListener('keydown',e=>{

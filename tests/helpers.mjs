@@ -19,7 +19,7 @@ export function extractFunction(name, deps = {}) {
 
   // Match function declaration with balanced braces
   const funcPattern = new RegExp(
-    `function\\s+${name}\\s*\\([^)]*\\)\\s*\\{`,
+    `(?:async\\s+)?function\\s+${name}\\s*\\([^)]*\\)\\s*\\{`,
     'm'
   );
   const match = script.match(funcPattern);

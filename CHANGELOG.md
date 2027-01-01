@@ -3,10 +3,25 @@
 All notable changes to ChattyLAN are documented here.
 Versions follow the git tags (`v1.0` …); the newest entry may still be unreleased.
 
-## v1.9.1 — Formatting in replies
+## v1.10.0 — Better model requests and formatting
 
 Accounts, chats and settings carry over, and nothing has to be changed when updating. Reload pages
 that are still open.
+
+### Model requests
+
+- **System prompt, notebook summary and documents go out as one system message.** Some models, such
+  as Qwen3.5 with its official chat template, refuse more than one, so those chats failed
+- **The context length is read from more servers**: llama.cpp, vLLM, LM Studio and Ollama. Before,
+  documents were limited to about 30k tokens there. LM Studio and Ollama report it once the model
+  is loaded
+- New setting **Context size** for servers that don't report it
+- **An incomplete notebook summary no longer replaces the previous one**, when the server reports an
+  error, the connection ends, or the answer reaches the length limit
+- **Notebooks with many chats** are summarised in several rounds if they don't fit into the model's
+  context at once
+
+### Formatting in replies
 
 - **Bold text that contains italics is shown correctly**, for example `**Mervyn Peake – *Gormenghast***`.
   Before, the outer `**` stayed visible. Replies in existing chats are fixed too
