@@ -1,59 +1,86 @@
+![ChattyLAN: your own AI, on every screen at home](docs/images/banner.webp)
+
 # ChattyLAN
 
-> ⚠️ **Vibe-coded project** — this code was written by an AI assistant without
-> formal review or testing. It works for its intended purpose, but use it with
-> adequate care: don't paste sensitive data into it, and review the code before
-> trusting it with anything important.
+[![Latest release](https://img.shields.io/github/v/release/MaKla89/ChattyLAN?color=ff7a3d&label=release)](https://github.com/MaKla89/ChattyLAN/releases/latest)
+[![Docker image](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-13171b)](https://github.com/MaKla89/ChattyLAN/pkgs/container/chattylan)
+[![MIT License](https://img.shields.io/badge/license-MIT-13171b)](LICENSE)
 
-A minimal web UI for chatting with a local LLM server on your LAN.
-Works with any **OpenAI-compatible** server: LM Studio, Unsloth Studio, llama.cpp `llama-server` (and friends like Ollama).
+A small chat page for the language model on your own computer, with a login for everyone in the
+household. It runs on a NAS without a database, and the image is a download of about 60 MB. It works with any **OpenAI-compatible** server, such as LM Studio,
+llama.cpp, Ollama or Unsloth Studio.
 
-> 🔒 **Made for a trusted LAN or a VPN, not for the open internet.** Don't forward a router
-> port to it. For access from outside, connect through a VPN such as WireGuard or Tailscale.
-> See [Security](#security).
+**[Start with Docker](#mode-2-accounts-with-docker-or-a-nas)** · **[Use the single file](#mode-1-single-file-no-login)** · [All features](docs/features.md) · [Security](#security) · [Changelog](CHANGELOG.md)
+
+![A chat with a table, a code block and an attached PDF. The notebook and the other chats are on the left](docs/images/chat.webp)
+
+> [!WARNING]
+> - **Made for a trusted LAN or a VPN, not for the open internet.** Don't forward a router port to it.
+>   See [Security](#security).
+> - **This is a vibe-coded project.** An AI wrote the code and its automatic tests, and no independent
+>   person has reviewed it. Don't paste sensitive data into it, and look at the code before you trust
+>   it with anything important.
+
+## What it does
+
+- **Accounts, if you want them.** With the server, everyone has their own login and chats, and the
+  chats are in step on all devices.
+- **Notebooks.** Group related chats and let the model summarise them. Every chat in the notebook
+  then knows the summary. You can read it, decide when it is updated, go back to an older one, and
+  mark the chat that wins when two disagree.
+- **Nothing to build.** The app is one HTML file and a small server without any dependencies. It
+  loads nothing from the internet, not even a font.
+- **Documents and images.** Attach text files, PDFs and pictures to one message, or keep a long
+  document as context for the whole chat. Scanned PDFs and pictures need a vision model.
+- **Reasoning.** Read what the model thought, and choose for each chat how much it thinks. The
+  choices fit the model.
+- **The context at a glance.** A bar shows how full the model's context is, before it overflows.
+- **Your chats stay yours.** Save them as JSON or Markdown, load them again, branch off from any of
+  your messages, or regenerate the last answer.
+- **Light and dark**, following your system.
+
+The [list of all features](docs/features.md) has the details and the limits.
+
+![A notebook: the summary that all of its chats share, and below it the chats it was made from](docs/images/notebook.webp)
+
+<p align="center"><img src="docs/images/phone.webp" width="720" alt="On the phone, in the light theme: the list of chats, a chat, and the login"></p>
+
+All chats in these pictures are invented.
+
+## Is it the right one for you?
+
+There are many apps like this one, and most of them can do more. ChattyLAN fits if you want
+something small for a few people at home, with separate chats for everyone and little to maintain.
+
+Take another one if you need
+
+- **web search, tools, agents or a search through many documents:**
+  [Open WebUI](https://github.com/open-webui/open-webui) or
+  [LibreChat](https://github.com/danny-avila/LibreChat)
+- **only a chat for yourself, and you run llama.cpp:** its server already comes with a good
+  [chat app](https://github.com/ggml-org/llama.cpp/tree/master/ui/apps/chat)
 
 ## Two ways to use it
 
-| | **Mode 1 — single file** | **Mode 2 — login & multi-user** |
+| | **Mode 1: single file** | **Mode 2: accounts** |
 |---|---|---|
 | What you run | just `index.html` | `docker compose up -d` (or plain `node server.js`) |
-| Setup | none — open the file or serve it statically | one Docker container on your NAS |
-| Users | 1 (your browser) | up to 10, each with username + password |
+| Setup | none, open the file or serve it statically | one Docker container, for example on your NAS |
+| Users | 1 (your browser) | up to 10 by default, each with username and password |
 | Where history lives | your browser's `localStorage` | on the server, per user (`./data`) |
-| Best for | personal use, quick testing | a shared NAS that several people use |
+| Best for | personal use, quick testing | several people or several devices |
 
-Both modes share the same UI and features; Mode 2 simply adds an account system
-around it. The app detects automatically which mode it's in — no configuration needed.
+Both modes share the same interface and features. The app detects by itself which mode it is in.
 
-![ChattyLAN demo](Demo.png)
+## Mode 1: single file, no login
 
-## Features
+Download the source code of the [latest release](https://github.com/MaKla89/ChattyLAN/releases/latest), or clone this repository:
 
-- Enter the server URL (e.g. `http://192.168.1.50:1234/v1`) and go — model list is fetched from `/v1/models`
-- Token streaming (SSE) with a Stop button, a typing indicator and a blinking caret while the answer streams in
-- **Reasoning** shown in a collapsible block (reads `reasoning_content`, fallback `reasoning`)
-- **Reasoning level** next to the model picker, saved for each chat. *Default* sends nothing extra and leaves it to the server. The choices fit the model, see [Reasoning levels](#reasoning-levels). Notebook summaries always use the server's default
-- **Light & dark themes** — follows your OS setting (`prefers-color-scheme`), no toggle needed
-- **Persistent history**: multiple conversations saved in your browser's `localStorage` (new / switch / rename / delete — click a chat to reveal its action icons; deleting asks for confirmation). The chat list is grouped by date (*Today / Yesterday / Last 7 days / Earlier*)
-- **Collapsible chat list**: the menu button in the header hides/shows the sidebar so the conversation gets the full width — on small screens (≤ 760px, e.g. smartphones) it starts hidden by default; your choice is remembered per browser
-- **Save / load to file**: select a chat in the sidebar — the download button saves it as JSON (incl. reasoning, re-importable via Import), `MD` exports it as Markdown (reasoning is omitted)
-- **Regenerate / branch**: on the last answer, regenerate (replaces it); on one of your messages, branch off into a new chat with the history up to that point (ending at the previous complete answer — your message is not carried over). On touch devices these actions are always visible
-- **Notebooks**: group related chats into a notebook. Click a notebook to open its overview, where you can **generate a summary**. Long chats are first condensed into a per-chat digest (cached and reused until the chat changes), then the notebook summary is composed from those digests — short chats stay verbatim, so a small or unchanged notebook still costs a single model call. The summary streams into the overview as it is written. That summary is automatically injected as shared context into **every chat inside the notebook**, so a question in one conversation can build on the others. A **Summary detail** selector (Brief / Standard / Detailed / Very detailed — 250 / 500 / 1000 / 2000 words) sets how long and how much source material each summary uses — pick it per notebook, then update. Chats can be moved between notebooks (or out of any notebook) with the folder icon. The summary is a manual snapshot — a badge shows when chats changed since it was last updated, and nothing refreshes on its own. Messages carry timestamps, so each chat in the summary is labelled with the dates it ran on and the model is told that the chat with the later dates wins when two disagree. Mark a chat with the **star** to make it win such conflicts regardless of date. An update reads only the chats that changed when possible, and the last 10 summaries are kept under **Summary history**, where you can restore one
-- **Documents as context**: attach files with the paperclip (per message) or the book icon (whole conversation). **Text files** are injected as reference material; **images** are downscaled and sent to vision models as `image_url` parts; **PDFs** are read with the bundled [pdf.js](https://mozilla.github.io/pdf.js/) — text-layer PDFs use the cheap exact text, scanned PDFs are rendered to page images (needs a vision model). With the paperclip a PDF starts with its first 12 pages, with the book icon it is read in full; a **pages…** picker chooses others. Drag & drop and paste (screenshots) work too. Conversation documents ride along in every request and show in the context bar. They may fill the model's context except for room for the conversation and the answer (about 30k tokens if the server doesn't report the context length); the chip shows up to which page a document is sent. The first answer after adding a long document can take a while, because the model has to read all of it. Attachments are limited to 15k tokens per message. *Single-file users: PDF support needs the `vendor/` folder next to `index.html` — a lone `index.html` still handles text and images, and tells you to `pdftotext` a PDF.*
-- **Inline error handling**: a failed request stays in the chat as a red error bubble with a **Retry** button; an interrupted stream keeps the partial answer and notes it was cut off
-- **Context usage bar**: shows estimated token usage of the current chat vs. the model's context length (reported by llama.cpp, vLLM, LM Studio, Ollama and Unsloth Studio, the last three once the model is loaded; for other servers enter it in the server settings), turns yellow at 70% and red at 90%, with a warning near/over the limit; hidden while usage is low
-- Optional API key and system prompt, both persisted — edited in a settings dialog (⚙ / Esc closes)
-- Minimal **offline** markdown rendering — headings, bullet/ordered lists, tables, blockquotes, code blocks, inline code, bold/italic, links, and LaTeX math (`$\rightarrow$`, `$\alpha$`, `$x^2$`, …) converted to Unicode. No external libraries; everything is escaped (no raw HTML). Code blocks get a language label and a **Copy** button
-- **Mobile-friendly**: two-row header, full-width model picker, touch-friendly action buttons, no iOS input zoom; a scroll-to-bottom button appears while reading during long replies
-- **Mode 2 only:** username + password login, per-user chat history stored on the
-  server, up to 10 users by default (see below)
-- **Admin user** (Mode 2): the `INITIAL_USER` account gets a *Users* button in the
-  header that lists all registered users with their last login date/time
-- **Version number** at the bottom of the sidebar and on the login screen
+```sh
+git clone https://github.com/MaKla89/ChattyLAN
+```
 
-## Mode 1 — single file (no login)
-
-Just open `index.html`. Any static file server works:
+Then open `index.html`. Any static file server works:
 
 ```sh
 cd ChattyLAN
@@ -61,8 +88,9 @@ python3 -m http.server 8000
 # → open http://localhost:8000
 ```
 
-You can also just double-click `index.html` and open it directly — the servers allow
-cross-origin requests by default, so `file://` works too. History lives in your
+You can also just double-click `index.html` and open it directly. This
+works as long as the LLM server allows requests from other origins, see
+[Connect a language model](#connect-a-language-model). History lives in your
 browser's `localStorage`.
 
 Everything works from the single file except **PDF attachments**, which lazy-load the
@@ -70,18 +98,21 @@ Everything works from the single file except **PDF attachments**, which lazy-loa
 text and image attachments still work and PDFs show a hint to convert them first
 (`pdftotext file.pdf`). The font also comes from `vendor/`; without it, your system font is used.
 
-## Mode 2 — login & multi-user (Docker / NAS)
+## Mode 2: accounts, with Docker or a NAS
 
 The recommended way to share ChattyLAN with other people on your network.
 One container, no dependencies, no build step — the image is published to
 `ghcr.io/makla89/chattylan` with every release (amd64 and arm64):
 
 ```sh
-cd ChattyLAN
-cp .env.example .env   # optional — set DATA_KEY / INITIAL_USER etc. (gitignored)
+mkdir chattylan && cd chattylan
+curl -O https://raw.githubusercontent.com/MaKla89/ChattyLAN/main/docker-compose.yml
 docker compose up -d
 # → open http://<nas-ip>:8080 and create your first account
 ```
+
+Settings are optional and go into a file named `.env` next to it. Copy
+[`.env.example`](.env.example) for a start, for example to set `DATA_KEY` or `INITIAL_USER`.
 
 To update to the newest release (`latest`):
 
@@ -89,7 +120,7 @@ To update to the newest release (`latest`):
 docker compose pull && docker compose up -d
 ```
 
-To test local changes, build the image from this folder with the self-contained
+To test local changes, clone this repository and build the image from its folder with the self-contained
 `compose.build.yaml`:
 
 ```sh
@@ -102,7 +133,7 @@ next to a deployed copy without touching its chats. Under the same hostname the 
 the login cookie, so signing in to one signs you out of the other; use a private window
 to keep both open.
 
-On a **Synology** NAS: *Container Manager → Project → Add*, point it at this folder
+On a **Synology** NAS: *Container Manager → Project → Add*, point it at that folder
 (it picks up `docker-compose.yml` automatically). The image is plain `node:alpine`,
 so any Docker-capable NAS works. Chat data persists in `./data` (a volume), so
 updates and container rebuilds don't lose anything. Inside the container the
@@ -225,59 +256,47 @@ guessing and cross-site attacks. It is **not** built for direct exposure to the 
    container can only be reached through the proxy
 6. Back up the `./data` folder regularly and keep the image up to date
 
-## Server notes
+## Connect a language model
+
+Click the gear, enter the address of your server and choose a model. In the address, use the IP of
+the PC that runs the model, not `localhost`, so that it also works from your other devices.
 
 | Server | URL to enter | Notes |
 |---|---|---|
-| LM Studio | `http://<ip>:1234/v1` | Start the local server in LM Studio; CORS is open by default |
+| LM Studio | `http://<ip>:1234/v1` | Start the local server in LM Studio. Switch on *Serve on Local Network* and *Enable CORS* in its settings |
 | llama.cpp | `http://<ip>:8080/v1` | Bind to LAN: `llama-server -m model.gguf --host 0.0.0.0`. Reasoning: default `--reasoning-format auto` usually populates `reasoning_content`; force it with `--reasoning-format deepseek`. Optional auth: `--api-key KEY` (enter the key in the UI) |
+| Ollama | `http://<ip>:11434/v1` | Set `OLLAMA_HOST=0.0.0.0` so that other devices can reach it, and [`OLLAMA_ORIGINS`](https://docs.ollama.com/faq) to the address of ChattyLAN, such as `http://192.168.1.10:8080` |
 | Unsloth Studio | `http://<ip>:<port>/v1` | Enable its built-in server; same OpenAI-compatible API |
 
 If a server ever blocks cross-origin requests, set it to allow your browser's origin
 (e.g. llama.cpp: `--cors-origins http://localhost:8000`) or serve this UI from the
 same machine.
 
-### Reasoning levels
-
-ChattyLAN asks the server which levels the model has. Basalt, Strata, Unsloth Studio, LM Studio (0.4.8
-or newer), llama.cpp and Ollama can say it, some of them only for some models or in newer versions. If
-the server also names the model's default, the selector shows it. If the server doesn't say anything,
-ChattyLAN goes by the model's name:
-
-| Model | Choices besides *Default* | The model's own default |
-|---|---|---|
-| Qwen3.8 | Off, Low, Medium, Extra high | Extra high |
-| Qwen4 | Off, Low, High, Extra high | High |
-| Gemma 4 | Off, On | not documented |
-| Mistral 5 Nano | Low, High, Max | High |
-| Muse Glimmer 1.5 | Low, Medium, High, Extra high | Extra high |
-| gpt-oss | Low, Medium, High | Medium |
-| any other | Off, Low, Medium, High, Extra high | |
-
-- Mistral 5 Nano and Muse Glimmer 1.5 have no *Off*, because their model cards don't document one
-- The selector is hidden when the server reports that there is nothing to choose
-- If the server refuses a level, ChattyLAN asks again without it and says so. Until you reload the page,
-  that level is no longer offered for the model. Some servers silently ignore a level that the model
-  lacks or use the nearest one, which ChattyLAN can't notice
-- If you change to a model without the chat's level, the level is shown as *not available* and not sent
+With models that can reason, you can also choose how much they think. See [Reasoning levels](docs/features.md#reasoning-levels).
 
 ## Data & privacy
 
 - **Mode 2** (Docker / `server.js`): settings + chat history are stored per user
   under `DATA_DIR/users/<user>.json` — this includes the upstream LLM API key
-  entered in the settings dialog. Nothing leaves your LAN except the chat
-  requests themselves. Deleting a user's file wipes their data. Set `DATA_KEY`
+  entered in the settings dialog. Your browser sends chats only to
+  ChattyLAN and to the LLM server you enter. Deleting a user's file wipes their data. Set `DATA_KEY`
   to encrypt these files at rest (AES-256-GCM); by default they are plain JSON.
   Logins, failed logins, logouts and other security events are appended to
   `DATA_DIR/audit.log` with the username and IP address. That file is never
   encrypted. At 5 MB it moves to `audit.log.1`, replacing the previous one; you can
   delete both at any time.
 - **Mode 1** (static hosting / `file://`): everything lives in your browser's
-  `localStorage` under the keys `chatty.settings`, `chatty.chats`, `chatty.active`
-  and `chatty.nav` (sidebar open/closed state).
+  `localStorage`, under keys that start with `chatty.`, including the API key. Chats are sent
+  only to the LLM server you enter.
 
 Note: `localStorage` is per browser *and* per origin (`file://` vs `http://localhost:8000`
 are different stores; several tabs of the same origin share it and stay in step), and has a ~5–10 MB quota. If it fills up, the app shows a warning
 bar — export chats to file (download / MD) or delete old ones. File export/import has no size
 limit, so that's also the way to keep very large conversations: export → free space in
 the browser → re-import later via Import.
+
+## License
+
+[MIT](LICENSE). The font [Geist](https://github.com/vercel/geist-font) has its own
+[license](vendor/geist-LICENSE.txt), and PDFs are read with [pdf.js](https://mozilla.github.io/pdf.js/)
+(Apache License 2.0).
