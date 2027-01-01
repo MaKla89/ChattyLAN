@@ -217,6 +217,7 @@ body.nav-closed #sidebar{width:0;border-right:none}
 .bubble h1{font-size:1.3em}.bubble h2{font-size:1.18em}.bubble h3{font-size:1.08em}
 .bubble ul,.bubble ol{margin:.4em 0;padding-left:1.5em}
 .bubble li{margin:.18em 0}
+.bubble li>p,.bubble li>p:first-child{margin:.4em 0}
 .bubble hr{border:none;border-top:1px solid var(--border);margin:.9em 0}
 .bubble blockquote{border-left:3px solid var(--border);margin:.5em 0;padding:2px 10px;color:var(--muted)}
 .bubble table{border-collapse:collapse;margin:.5em 0;font-size:.95em;max-width:100%;display:block;overflow-x:auto}
@@ -1287,15 +1288,18 @@ function texPlain(x){
   return x;
 }
 function md(src){
-  let s=(src||'').trim();
+  let s=(src||'').replace(/^(?:[ \t]*\r?\n)+/,'').trimEnd(); // keeps the first line's indentation, for lists
   // strip control chars (keep \t \n \r): they'd collide with the \u0000/\u0002 placeholder
   // markers used below and could make placeholders resolve to undefined
   s=s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'');
-  const fence=s.match(/^```(?:markdown|md)\n([\s\S]*)\n?```\s*$/i);
+  const fence=s.match(/^\s*```(?:markdown|md)\n([\s\S]*)\n?```\s*$/i);
   if(fence)s=fence[1];
   const codes=[];
   let t=esc(s);
-  t=t.replace(/```(\w*)[ \t]*\n([\s\S]*?)(?:```|$)/g,(m,lang,code)=>{
+  t=t.replace(/```(\w*)[ \t]*\n([\s\S]*?)(?:```|$)/g,(m,lang,code,at)=>{
+    // a block inside a list item is indented as a whole: take that off again
+    const ind=t.slice(t.lastIndexOf('\n',at)+1,at).match(/^(?:[-*+]|\d+[.)]|\s)*$/);
+    if(ind&&ind[0])code=code.replace(new RegExp('^[ \\t]{1,'+ind[0].length+'}','gm'),'');
     codes.push('<pre'+(lang?' data-lang="'+lang+'"':'')+'><code>'+code.replace(/\n$/,'')+'</code></pre>');
     return '\u0000'+(codes.length-1)+'\u0000';
   });
@@ -1335,56 +1339,72 @@ function md(src){
     .replace(/\\&amp;/g,'&amp;')
     .replace(/\\([%$#_{}])/g,'$1')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,(m,txt,url)=>'<a href="'+url.replace(/"/g,'&quot;')+'" target="_blank" rel="noopener">'+txt+'</a>');
-  // Render a block line-by-line so mixed content (paragraph + list, heading in the
-  // middle, ...) works. List markers allow any amount of whitespace after them
-  // (models often emit "*   item"), and ordered lists may use "1)" too.
-  const isH=l=>/^#{1,6} \S/.test(l);
-  const isUl=l=>/^[-*+]\s+/.test(l);
-  const isOl=l=>/^\d+[.)]\s+/.test(l);
-  const isBq=l=>/^&gt;/.test(l);
-  const isHr=l=>/^ *(?:-{3,}|\*{3,}|_{3,}) *$/.test(l);
-  const isCodePh=l=>/^\u0000\d+\u0000$/.test(l);
-  const special=l=>isH(l)||isUl(l)||isOl(l)||isBq(l)||isHr(l)||isCodePh(l);
-  const renderLines=lines=>{
+  // Render line by line so mixed content (paragraph + list, heading in the middle, ...)
+  // works. List markers allow any amount of whitespace after them (models often emit
+  // "*   item"), and ordered lists may use "1)" too.
+  const LI=/^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
+  const isH=l=>/^\s*#{1,6} \S/.test(l);
+  const isBq=l=>/^\s*&gt;/.test(l);
+  const isHr=l=>/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(l);
+  const isCodePh=l=>/^\s*\u0000\d+\u0000\s*$/.test(l);
+  const blank=l=>!l.trim();
+  const special=l=>isH(l)||LI.test(l)||isBq(l)||isHr(l)||isCodePh(l);
+  // GFM table: a header row followed by a separator row (| --- | :---: | ...)
+  const isSep=l=>/^\s*\|?[\s:\-|]+\|?\s*$/.test(l)&&l.includes('-');
+  const isTable=(ls,i)=>i<ls.length-1&&ls[i].includes('|')&&isSep(ls[i+1])&&(ls[i+1].includes('|')||ls[i].trim().startsWith('|'));
+  const parseRow=l=>{let r=l.trim().replace(/\\\|/g,'\u0001');if(r.startsWith('|'))r=r.slice(1);if(r.endsWith('|'))r=r.slice(0,-1);return r.split('|').map(c=>c.replace(/\u0001/g,'|').trim())};
+  const table=ls=>{
+    const aligns=parseRow(ls[1]).map(c=>{const l=c.startsWith(':'),r=c.endsWith(':');return l&&r?'center':r?'right':l?'left':''});
+    const row=(l,tag)=>'<tr>'+parseRow(l).map((c,i)=>'<'+tag+(aligns[i]?' style="text-align:'+aligns[i]+'"':'')+'>'+inline(c)+'</'+tag+'>').join('')+'</tr>';
+    const rows=ls.slice(2);
+    return '<table><thead>'+row(ls[0],'th')+'</thead>'+(rows.length?'<tbody>'+rows.map(l=>row(l,'td')).join('')+'</tbody>':'')+'</table>';
+  };
+  const para=ls=>inline(ls.join('\n').trim()).replace(/\n/g,'<br>');
+  const indent=l=>l.match(/^\s*/)[0].replace(/\t/g,'    ').length;
+  // First line that no longer belongs to the paragraph starting at i
+  const paraEnd=(ls,i)=>{do i++;while(i<ls.length&&!blank(ls[i])&&!special(ls[i])&&!isTable(ls,i));return i};
+  const renderItem=ls=>{
+    // The text after the marker is always text, so "- 24. Dezember" isn't a list in a list
+    const end=paraEnd(ls,0);
+    const rest=ls.slice(end);
+    const cut=Math.min(...rest.filter(l=>!blank(l)).map(indent));
+    return '<li>'+para(ls.slice(0,end))+render(rest.map(l=>' '.repeat(Math.max(0,indent(l)-cut))+l.trimStart()))+'</li>';
+  };
+  // A list runs on over blank lines, and everything indented by two or more spaces belongs to
+  // the item above it. Returns the html and the first line after the list.
+  const renderList=(ls,i)=>{
+    const first=ls[i].match(LI),ordered=first[2]!==undefined,deep=indent(ls[i])+2;
+    const items=[];
+    while(i<ls.length){
+      let next=i;while(next<ls.length&&blank(ls[next]))next++;
+      if(next===ls.length)break;
+      const l=ls[next],m=l.match(LI);
+      if(items.length&&indent(l)>=deep)items[items.length-1].push(...ls.slice(i,next+1));
+      else if(m&&(m[2]!==undefined)===ordered)items.push([m[3]]);
+      else break;
+      i=next+1;
+    }
+    const tag=ordered?'ol':'ul',start=ordered?parseInt(first[2],10):1;
+    return ['<'+tag+(start!==1?' start="'+start+'"':'')+'>'+items.map(renderItem).join('')+'</'+tag+'>',i];
+  };
+  function render(ls){
     let out='';let i=0;
-    while(i<lines.length){
-      const l=lines[i];
-      if(isCodePh(l)){out+=l;i++;continue} // fenced code: emit standalone, never inside <p>
+    while(i<ls.length){
+      const l=ls[i];
+      if(blank(l)){i++;continue}
+      if(isCodePh(l)){out+=l.trim();i++;continue} // fenced code: emit standalone, never inside <p>
+      if(isTable(ls,i)){let end=i+2;while(end<ls.length&&ls[end].includes('|'))end++;out+=table(ls.slice(i,end));i=end;continue}
       if(isHr(l)){out+='<hr/>';i++;continue}
-      if(isH(l)){const h=l.match(/^(#{1,6}) (.+)$/);out+='<h'+h[1].length+'>'+inline(h[2])+'</h'+h[1].length+'>';i++;continue}
-      if(isUl(l)){const it=[];while(i<lines.length&&isUl(lines[i])){it.push(lines[i].replace(/^[-*+]\s+/,''));i++}out+='<ul>'+it.map(x=>'<li>'+inline(x)+'</li>').join('')+'</ul>';continue}
-      if(isOl(l)){const it=[];while(i<lines.length&&isOl(lines[i])){it.push(lines[i].replace(/^\d+[.)]\s+/,''));i++}out+='<ol>'+it.map(x=>'<li>'+inline(x)+'</li>').join('')+'</ol>';continue}
-      if(isBq(l)){const it=[];while(i<lines.length&&isBq(lines[i])){it.push(lines[i].replace(/^&gt;\s?/,''));i++}out+='<blockquote>'+it.map(x=>inline(x)).join('<br>')+'</blockquote>';continue}
-      const buf=[];while(i<lines.length&&!special(lines[i])){buf.push(lines[i]);i++}
-      out+='<p>'+inline(buf.join('\n')).replace(/\n/g,'<br>')+'</p>';
+      if(isH(l)){const h=l.trim().match(/^(#{1,6}) (.+)$/);out+='<h'+h[1].length+'>'+inline(h[2])+'</h'+h[1].length+'>';i++;continue}
+      if(LI.test(l)){const [html,end]=renderList(ls,i);out+=html;i=end;continue}
+      if(isBq(l)){const it=[];while(i<ls.length&&isBq(ls[i])){it.push(ls[i].replace(/^\s*&gt;\s?/,''));i++}out+='<blockquote>'+it.map(x=>inline(x)).join('<br>')+'</blockquote>';continue}
+      const end=paraEnd(ls,i);
+      out+='<p>'+para(ls.slice(i,end))+'</p>';
+      i=end;
     }
     return out;
-  };
-  t=t.split(/\n{2,}/).map(block=>{
-    block=block.trim();
-    if(!block)return'';
-    if(/^\u0000\d+\u0000$/.test(block))return block;
-    const lines=block.split('\n');
-    // GFM table: a header row followed by a separator row (| --- | :---: | ...),
-    // possibly with other lines before/after it in the same block.
-    const isSep=l=>/^\s*\|?[\s:\-|]+\|?\s*$/.test(l)&&l.includes('-');
-    const ti=lines.findIndex((l,i)=>i<lines.length-1&&l.includes('|')&&isSep(lines[i+1])&&(lines[i+1].includes('|')||l.trim().startsWith('|')));
-    if(ti!==-1){
-      const parseRow=l=>{let r=l.trim().replace(/\\\|/g,'\u0001');if(r.startsWith('|'))r=r.slice(1);if(r.endsWith('|'))r=r.slice(0,-1);return r.split('|').map(c=>c.replace(/\u0001/g,'|').trim())};
-      const aligns=parseRow(lines[ti+1]).map(c=>{const l=c.startsWith(':'),r=c.endsWith(':');return l&&r?'center':r?'right':l?'left':''});
-      let end=ti+2;while(end<lines.length&&lines[end].includes('|'))end++;
-      const head=parseRow(lines[ti]);
-      const rows=lines.slice(ti+2,end).map(parseRow);
-      const cell=(c,i,tag)=>'<'+tag+(aligns[i]?' style="text-align:'+aligns[i]+'"':'')+'>'+inline(c)+'</'+tag+'>';
-      let html='<table><thead><tr>'+head.map((c,i)=>cell(c,i,'th')).join('')+'</tr></thead>';
-      if(rows.length)html+='<tbody>'+rows.map(r=>'<tr>'+r.map((c,i)=>cell(c,i,'td')).join('')+'</tr>').join('')+'</tbody>';
-      html+='</table>';
-      const pre=ti>0?renderLines(lines.slice(0,ti)):'';
-      const post=end<lines.length?renderLines(lines.slice(end)):'';
-      return pre+html+post;
-    }
-    return renderLines(lines);
-  }).filter(Boolean).join('');
+  }
+  t=render(t.split('\n'));
   t=t.replace(/\u0000(\d+)\u0000/g,(m,i)=>codes[+i]);
   t=t.replace(/\u0002(\d+)\u0002/g,(m,i)=>maths[+i]);
   return t;
