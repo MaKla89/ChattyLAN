@@ -6,8 +6,8 @@
 [![Docker image](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-13171b)](https://github.com/MaKla89/ChattyLAN/pkgs/container/chattylan)
 [![MIT License](https://img.shields.io/badge/license-MIT-13171b)](LICENSE)
 
-A chat page for the language model on your own computer. Open it on the PC, the laptop or the phone,
-alone or with the whole household. It works with any **OpenAI-compatible** server, such as LM Studio,
+A small chat page for the language model on your own computer, with a login for everyone in the
+household. It runs on a NAS without a database, and the image is a download of about 60 MB. It works with any **OpenAI-compatible** server, such as LM Studio,
 llama.cpp, Ollama or Unsloth Studio.
 
 **[Start with Docker](#mode-2-accounts-with-docker-or-a-nas)** · **[Use the single file](#mode-1-single-file-no-login)** · [All features](docs/features.md) · [Security](#security) · [Changelog](CHANGELOG.md)
@@ -23,10 +23,13 @@ llama.cpp, Ollama or Unsloth Studio.
 
 ## What it does
 
+- **Accounts, if you want them.** With the server, everyone has their own login and chats, and the
+  chats are in step on all devices.
+- **Notebooks.** Group related chats and let the model summarise them. Every chat in the notebook
+  then knows the summary. You can read it, decide when it is updated, go back to an older one, and
+  mark the chat that wins when two disagree.
 - **Nothing to build.** The app is one HTML file and a small server without any dependencies. It
   loads nothing from the internet, not even a font.
-- **Notebooks.** Group related chats and let the model summarise them. Every chat in the notebook
-  then knows the summary.
 - **Documents and images.** Attach text files, PDFs and pictures to one message, or keep a long
   document as context for the whole chat. Scanned PDFs and pictures need a vision model.
 - **Reasoning.** Read what the model thought, and choose for each chat how much it thinks. The
@@ -34,8 +37,6 @@ llama.cpp, Ollama or Unsloth Studio.
 - **The context at a glance.** A bar shows how full the model's context is, before it overflows.
 - **Your chats stay yours.** Save them as JSON or Markdown, load them again, branch off from any of
   your messages, or regenerate the last answer.
-- **Accounts, if you want them.** With the server, everyone has their own login and chats, and the
-  chats are in step on all devices.
 - **Light and dark**, following your system.
 
 The [list of all features](docs/features.md) has the details and the limits.
@@ -45,6 +46,19 @@ The [list of all features](docs/features.md) has the details and the limits.
 <p align="center"><img src="docs/images/phone.webp" width="720" alt="On the phone, in the light theme: the list of chats, a chat, and the login"></p>
 
 All chats in these pictures are invented.
+
+## Is it the right one for you?
+
+There are many apps like this one, and most of them can do more. ChattyLAN fits if you want
+something small for a few people at home, with separate chats for everyone and little to maintain.
+
+Take another one if you need
+
+- **web search, tools, agents or a search through many documents:**
+  [Open WebUI](https://github.com/open-webui/open-webui) or
+  [LibreChat](https://github.com/danny-avila/LibreChat)
+- **only a chat for yourself, and you run llama.cpp:** its server already comes with a good
+  [chat app](https://github.com/ggml-org/llama.cpp/tree/master/ui/apps/chat)
 
 ## Two ways to use it
 
